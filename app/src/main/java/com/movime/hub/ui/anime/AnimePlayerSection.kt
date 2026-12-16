@@ -88,6 +88,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -123,11 +124,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -138,7 +137,6 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -149,9 +147,13 @@ import com.movime.hub.data.anime.AnimeStreamResolver
 import com.movime.hub.data.anime.SniffedVideoStream
 import com.movime.hub.model.AnimeDetailUiState
 import com.movime.hub.model.AnimeEpisodeServer
-import com.movime.hub.model.AnimeStream
 import com.movime.hub.model.AnimeStreamKind
 import com.movime.hub.model.isSafeHttpUrl
+import com.movime.hub.ui.theme.AnimeBorderSubtle
+import com.movime.hub.ui.theme.AnimeEmerald
+import com.movime.hub.ui.theme.AnimeTextMuted
+import com.movime.hub.ui.theme.AnimeTextPrimary
+import com.movime.hub.ui.theme.AnimeTextSecondary
 import com.movime.hub.ui.theme.GlassChipFill
 import com.movime.hub.ui.theme.emeraldGlassSurface
 import com.movime.hub.ui.theme.liquidGlassTouchFeedback
@@ -165,7 +167,8 @@ import java.io.InputStream
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private const val PLAYER_UA = AnimeStreamResolver.MOBILE_USER_AGENT
+private const val PLAYER_UA =
+    "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
 private val BLOCKED_AD_DOMAINS = listOf(
     "doubleclick.net", "googlesyndication.com", "googleadservices.com",
@@ -201,12 +204,17 @@ private enum class GestureIndicatorType {
     BRIGHTNESS
 }
 
+/**
+ * Custom IPv4-only OkHttp Media3 DataSource that shares [AnimeStreamResolver.ipv4StreamHttpClient]
+ * (ensuring IP-bound CDN stream tokens match the IPv4 address used during stream resolution)
+ * and automatically retries HTTP 403/401 responses across alternative Referer/Origin header profiles.
+ */
 @OptIn(UnstableApi::class)
 private class Ipv4OkHttpDataSource(
     private val client: OkHttpClient,
     private val userAgent: String,
     private val defaultHeaders: Map<String, String>
-) : BaseDataSource(true) {
+) : BaseDataSource(/* isNetwork = */ true) {
 
     class Factory(
         private val client: OkHttpClient,
@@ -263,11 +271,15 @@ private class Ipv4OkHttpDataSource(
             }
         }
 
+        // Build fallback header profiles in case a segment/sub-playlist CDN rejects Origin, Cookie, or foreign Referer with 403
         val profiles = buildList {
+            // Profile 1: Exact configured headers (with CORS Sec-Fetch-* if Origin is set)
             add(LinkedHashMap(baseMerged))
+            // Profile 2: Same Referer + Origin + Sec-Fetch-* but without Cookie header
             if (baseMerged.containsKey("Cookie")) {
                 add(LinkedHashMap(baseMerged).apply { remove("Cookie") })
             }
+            // Profile 3: Same Referer/Cookie but without Origin / Sec-Fetch-* headers
             if (baseMerged.containsKey("Origin")) {
                 add(
                     LinkedHashMap(baseMerged).apply {
@@ -278,6 +290,7 @@ private class Ipv4OkHttpDataSource(
                     }
                 )
             }
+            // Profile 4: Target's own origin as Referer + Origin
             if (selfReferer.isNotBlank() && baseMerged["Referer"] != selfReferer) {
                 add(
                     LinkedHashMap(baseMerged).apply {
@@ -288,6 +301,7 @@ private class Ipv4OkHttpDataSource(
                         put("Sec-Fetch-Site", "same-origin")
                     }
                 )
+                // Profile 5: Target's own origin as Referer without Origin
                 add(
                     LinkedHashMap(baseMerged).apply {
                         put("Referer", selfReferer)
@@ -298,6 +312,7 @@ private class Ipv4OkHttpDataSource(
                     }
                 )
             }
+            // Profile 6: Minimal headers (User-Agent + Accept only)
             if (baseMerged.containsKey("Referer") || baseMerged.containsKey("Origin")) {
                 add(
                     LinkedHashMap(baseMerged).apply {
@@ -469,6 +484,11 @@ private class Ipv4OkHttpDataSource(
     }
 }
 
+/**
+ * Edge-to-edge native Pro Video Player stage + LumiSniffer WebView fallback.
+ * Strictly zero rounded corner gap (RoundedCornerShape(0.dp)), no outer border,
+ * and zero vertical swipe volume/brightness gestures.
+ */
 @Composable
 fun AnimePlayerStage(
     detailState: AnimeDetailUiState,
@@ -694,6 +714,7 @@ fun AnimePlayerStage(
                                 val nextBackupIdx = backupUrlIndex + 1
                                 val nextIdx = detailState.activeStreamIndex + 1
                                 if (nextBackupIdx in activeStream.backupEmbedUrls.indices) {
+                                    // Silently try collapsed backup link (e.g. MAL / HardSub / mirror)
                                     backupUrlIndex = nextBackupIdx
                                     forceWebPlayer = true
                                     disableWebSniffer = false
@@ -844,6 +865,7 @@ private fun LumiNativeProVideoPlayer(
     var isSubtitleDisabled by remember { mutableStateOf(false) }
     var isAutoQualitySelected by remember { mutableStateOf(true) }
 
+    // Fullscreen vertical swipe gesture state (Right = Volume, Left = Brightness)
     var activeGestureType by remember { mutableStateOf(GestureIndicatorType.NONE) }
     var gestureLevel by remember { mutableFloatStateOf(0.5f) }
     var gestureReleaseToken by remember { mutableLongStateOf(0L) }
@@ -854,6 +876,7 @@ private fun LumiNativeProVideoPlayer(
     var currentTracksSnapshot by remember { mutableStateOf<Tracks?>(null) }
     var appliedResumeToken by remember { mutableLongStateOf(-1L) }
 
+    // Automatically unlock screen if user exits fullscreen
     LaunchedEffect(isFullscreen) {
         if (!isFullscreen) {
             isScreenLocked = false
@@ -862,6 +885,7 @@ private fun LumiNativeProVideoPlayer(
         }
     }
 
+    // Hide Volume/Brightness pill 900ms after swipe gesture finishes
     LaunchedEffect(gestureReleaseToken) {
         if (gestureReleaseToken > 0L) {
             delay(900L)
@@ -923,26 +947,31 @@ private fun LumiNativeProVideoPlayer(
                 .setUri(Uri.parse(stream.url))
                 .apply {
                     if (isHlsUrl) {
-                        setMimeType(MimeTypes.APPLICATION_M3U8)
+                        setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
                     }
                 }
                 .build()
         }
 
-        val animeAudioAttributes = AudioAttributes.Builder()
+        val animeAudioAttributes = androidx.media3.common.AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
-        val smoothLoadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
+        val smoothLoadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+            )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         ExoPlayer.Builder(context)
             .setLoadControl(smoothLoadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory))
-            .setAudioAttributes(animeAudioAttributes, true)
+            .setAudioAttributes(animeAudioAttributes, /* handleAudioFocus = */ true)
             .build().apply {
                 setMediaItem(mediaItem)
                 if (resumePositionMs > 500L) {
@@ -953,6 +982,7 @@ private fun LumiNativeProVideoPlayer(
             }
     }
 
+    // Pause anime playback immediately when the app goes to background or is minimized
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
@@ -966,6 +996,7 @@ private fun LumiNativeProVideoPlayer(
         }
     }
 
+    // Apply seamless resume position whenever resumeToken updates (e.g. language/server switch)
     LaunchedEffect(exoPlayer, resumeToken) {
         if (resumeToken != appliedResumeToken && resumePositionMs > 500L) {
             appliedResumeToken = resumeToken
@@ -977,11 +1008,14 @@ private fun LumiNativeProVideoPlayer(
 
     var exoErrorRetryCount by remember(stream.url) { mutableIntStateOf(0) }
 
+    // Apply preferred audio track via TrackSelectionOverride across all audio track groups
     LaunchedEffect(currentTracksSnapshot, preferredAudioLanguage) {
         val tracks = currentTracksSnapshot ?: return@LaunchedEffect
         applyAudioTrackSelection(exoPlayer, tracks, preferredAudioLanguage)
     }
 
+    // Startup watchdog: only switch server if the manifest itself failed to load after 20s
+    // (Never switch away from Ravok once its HLS manifest and 7 audio tracks have already loaded!)
     LaunchedEffect(exoPlayer) {
         delay(20_000L)
         val hasLoadedManifestOrTracks = currentTracksSnapshot != null ||
@@ -993,6 +1027,7 @@ private fun LumiNativeProVideoPlayer(
         }
     }
 
+    // Position ticker
     LaunchedEffect(exoPlayer) {
         while (true) {
             currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -1007,6 +1042,7 @@ private fun LumiNativeProVideoPlayer(
         }
     }
 
+    // Auto-hide controls after 3.8s when playing and no overlay drawer is open
     LaunchedEffect(showControls, isPlaying, showSpeedDialog, showQualityDialog, showAudioSubDialog) {
         if (showControls && isPlaying && !showSpeedDialog && !showQualityDialog && !showAudioSubDialog) {
             delay(3800L)
@@ -1038,6 +1074,7 @@ private fun LumiNativeProVideoPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                // Auto-retry in place inside custom ExoPlayer before ever switching servers
                 if (exoErrorRetryCount < 2 || hasRenderedFirstFrame) {
                     exoErrorRetryCount += 1
                     val savedPos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -1063,9 +1100,10 @@ private fun LumiNativeProVideoPlayer(
                             for (i in 0 until group.length) {
                                 val format = group.getTrackFormat(i)
                                 if (format.height > 0) {
+                                    val label = "${format.height}P"
                                     vList.add(
                                         PlayerTrackOption(
-                                            label = "${format.height}P",
+                                            label = label,
                                             groupIndex = gIndex,
                                             trackIndex = i,
                                             isSelected = group.isTrackSelected(i),
@@ -1148,9 +1186,15 @@ private fun LumiNativeProVideoPlayer(
     }
 
     val activeQualityButtonText = remember(videoQualities, isAutoQualitySelected) {
-        videoQualities.firstOrNull { it.isSelected }?.label
-            ?: videoQualities.firstOrNull()?.label
-            ?: "Auto"
+        if (!isAutoQualitySelected) {
+            videoQualities.firstOrNull { it.isSelected }?.label
+                ?: videoQualities.firstOrNull()?.label
+                ?: "Auto"
+        } else {
+            videoQualities.firstOrNull { it.isSelected }?.label
+                ?: videoQualities.firstOrNull()?.label
+                ?: "Auto"
+        }
     }
 
     val fitLabel = remember(resizeMode) {
@@ -1286,8 +1330,12 @@ private fun LumiNativeProVideoPlayer(
                             }
                         }
                     },
-                    onDragEnd = { gestureReleaseToken = System.currentTimeMillis() },
-                    onDragCancel = { gestureReleaseToken = System.currentTimeMillis() }
+                    onDragEnd = {
+                        gestureReleaseToken = System.currentTimeMillis()
+                    },
+                    onDragCancel = {
+                        gestureReleaseToken = System.currentTimeMillis()
+                    }
                 )
             }
     ) {
@@ -1321,6 +1369,7 @@ private fun LumiNativeProVideoPlayer(
             )
         }
 
+        // Top-Center Floating Volume / Brightness Pill Indicator (Fullscreen Swipe Feedback)
         AnimatedVisibility(
             visible = activeGestureType != GestureIndicatorType.NONE,
             enter = fadeIn(),
@@ -1390,6 +1439,7 @@ private fun LumiNativeProVideoPlayer(
             }
         }
 
+        // Main HUD Overlay (Portrait vs Fullscreen + Tap-to-Lock)
         AnimatedVisibility(
             visible = showControls && !showSpeedDialog && !showQualityDialog && !showAudioSubDialog,
             enter = fadeIn(),
@@ -1397,6 +1447,7 @@ private fun LumiNativeProVideoPlayer(
             modifier = Modifier.fillMaxSize()
         ) {
             if (isFullscreen && isScreenLocked) {
+                // Locked Mode: ONLY show the left-side Unlock button when screen is tapped
                 Box(modifier = Modifier.fillMaxSize()) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1429,6 +1480,7 @@ private fun LumiNativeProVideoPlayer(
                     }
                 }
             } else if (!isFullscreen) {
+                // ==================== PORTRAIT (NON-FULLSCREEN) CLEAN HUD ====================
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1442,6 +1494,7 @@ private fun LumiNativeProVideoPlayer(
                             )
                         )
                 ) {
+                    // Lightly transparent (halka transparent) Center Controls: -10s | Play/Pause | +10s
                     HalkaTransparentCenterControls(
                         isPlaying = isPlaying,
                         isFullscreen = false,
@@ -1451,6 +1504,7 @@ private fun LumiNativeProVideoPlayer(
                         modifier = Modifier.align(Alignment.Center)
                     )
 
+                    // Clean Single-Row Bottom Bar: Play/Pause | Emerald Seekbar | 20:03/23:41 | Fit | Fullscreen
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1518,6 +1572,7 @@ private fun LumiNativeProVideoPlayer(
                     }
                 }
             } else {
+                // ==================== FULLSCREEN CINEMA HUD ====================
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1532,6 +1587,7 @@ private fun LumiNativeProVideoPlayer(
                             )
                         )
                 ) {
+                    // Fullscreen Top Bar: < Back chevron + Episode Title
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1562,6 +1618,7 @@ private fun LumiNativeProVideoPlayer(
                         )
                     }
 
+                    // Left-Side "Tap to Lock" Control
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1592,6 +1649,7 @@ private fun LumiNativeProVideoPlayer(
                         )
                     }
 
+                    // Lightly transparent (halka transparent) Center Controls: -10s | Play/Pause | +10s
                     HalkaTransparentCenterControls(
                         isPlaying = isPlaying,
                         isFullscreen = true,
@@ -1601,6 +1659,7 @@ private fun LumiNativeProVideoPlayer(
                         modifier = Modifier.align(Alignment.Center)
                     )
 
+                    // Fullscreen 2-Row Bottom Deck
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1608,6 +1667,7 @@ private fun LumiNativeProVideoPlayer(
                             .padding(horizontal = 18.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        // Row 1: currentPos | Emerald Green Seekbar | duration
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1640,6 +1700,7 @@ private fun LumiNativeProVideoPlayer(
                             )
                         }
 
+                        // Row 2: Next Episode on left | Fit, Language, Speed (1x), Quality (480P/1080P) on right
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1679,6 +1740,7 @@ private fun LumiNativeProVideoPlayer(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(18.dp)
                             ) {
+                                // Fit Toggle ([ ] Fit)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1701,6 +1763,7 @@ private fun LumiNativeProVideoPlayer(
                                     )
                                 }
 
+                                // Language ([CC] Language -> opens two-column Audio & Subtitle overlay)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1727,6 +1790,7 @@ private fun LumiNativeProVideoPlayer(
                                     )
                                 }
 
+                                // Playback Speed (1x -> opens Samir-style 0.05x Playback Speed modal)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1753,6 +1817,7 @@ private fun LumiNativeProVideoPlayer(
                                     )
                                 }
 
+                                // Quality (480P / 1080P / Auto -> opens right-side Quality drawer)
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
@@ -1791,6 +1856,7 @@ private fun LumiNativeProVideoPlayer(
             }
         }
 
+        // ==================== 1. IN-PLAYER TWO-COLUMN AUDIO & SUBTITLE OVERLAY ====================
         AnimatedVisibility(
             visible = showAudioSubDialog,
             enter = fadeIn(),
@@ -1812,6 +1878,7 @@ private fun LumiNativeProVideoPlayer(
                         .padding(horizontal = 28.dp, vertical = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(28.dp)
                 ) {
+                    // Left Column: Audio Tracks
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -1912,6 +1979,7 @@ private fun LumiNativeProVideoPlayer(
                         }
                     }
 
+                    // Right Column: Subtitles
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -2029,6 +2097,7 @@ private fun LumiNativeProVideoPlayer(
             }
         }
 
+        // ==================== 2. IN-PLAYER RIGHT-SIDE QUALITY DRAWER ====================
         AnimatedVisibility(
             visible = showQualityDialog,
             enter = fadeIn(),
@@ -2128,6 +2197,7 @@ private fun LumiNativeProVideoPlayer(
             }
         }
 
+        // ==================== 3. SAMIR-STYLE 0.05x PLAYBACK SPEED MODAL ====================
         AnimatedVisibility(
             visible = showSpeedDialog,
             enter = fadeIn(),
@@ -2189,14 +2259,19 @@ private fun SlimVideoSeekBar(
                         val newFraction = (change.position.x / w).coerceIn(0f, 1f)
                         latestOnValueChange(newFraction)
                     },
-                    onDragEnd = { isDragging = false },
-                    onDragCancel = { isDragging = false }
+                    onDragEnd = {
+                        isDragging = false
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                    }
                 )
             }
     ) {
         val totalWidth = maxWidth
         val thumbOffset = ((totalWidth - thumbSize) * fraction).coerceAtLeast(0.dp)
 
+        // Inactive background track (2.dp height with rounded ends)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2205,6 +2280,7 @@ private fun SlimVideoSeekBar(
                 .background(Color.White.copy(alpha = 0.28f))
         )
 
+        // Active progress track (2.dp height, cyan-to-emerald gradient with rounded ends)
         if (fraction > 0f) {
             Box(
                 modifier = Modifier
@@ -2222,6 +2298,7 @@ private fun SlimVideoSeekBar(
             )
         }
 
+        // Clean circular white thumb (10.dp normal, 12.dp dragged)
         Box(
             modifier = Modifier
                 .offset(x = thumbOffset)
@@ -2302,6 +2379,11 @@ private fun HalkaTransparentCenterControls(
     }
 }
 
+/**
+ * Samir-style Playback Speed dialog card matching the reference screenshot,
+ * styled with M MUSIC's signature Emerald Green (`AnimeEmerald`) highlight theme
+ * and exact `0.05x` increments per `+` / `-` tap.
+ */
 @Composable
 private fun SamirPlaybackSpeedCard(
     playbackSpeed: Float,
@@ -2333,6 +2415,7 @@ private fun SamirPlaybackSpeedCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Top Row: "Playback Speed" title + Close X button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2357,6 +2440,7 @@ private fun SamirPlaybackSpeedCard(
                 }
             }
 
+            // Center Big Readout (e.g. "1.0x", "1.05x")
             Text(
                 text = formatSpeedDisplay(playbackSpeed),
                 color = AnimeEmerald,
@@ -2364,11 +2448,13 @@ private fun SamirPlaybackSpeedCard(
                 fontWeight = FontWeight.ExtraBold
             )
 
+            // Middle Row: Circular [-] button | Thick Emerald Slider with Vertical Thumb Bar | Circular [+] button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // [-] 0.05x button
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -2387,6 +2473,7 @@ private fun SamirPlaybackSpeedCard(
                     )
                 }
 
+                // Custom Thick Slider Bar with Vertical Thumb
                 BoxWithConstraints(
                     contentAlignment = Alignment.CenterStart,
                     modifier = Modifier
@@ -2414,6 +2501,7 @@ private fun SamirPlaybackSpeedCard(
                     val rightStart = (thumbOffset + 9.dp).coerceAtMost(totalWidth)
                     val rightWidth = (totalWidth - rightStart).coerceAtLeast(0.dp)
 
+                    // Left active Emerald pill track
                     if (leftWidth > 2.dp) {
                         Box(
                             modifier = Modifier
@@ -2424,6 +2512,7 @@ private fun SamirPlaybackSpeedCard(
                         )
                     }
 
+                    // Right inactive grey pill track with small Emerald dot at the end
                     if (rightWidth > 2.dp) {
                         Box(
                             contentAlignment = Alignment.CenterEnd,
@@ -2446,6 +2535,7 @@ private fun SamirPlaybackSpeedCard(
                         }
                     }
 
+                    // Vertical Emerald thumb bar
                     Box(
                         modifier = Modifier
                             .offset(x = thumbOffset)
@@ -2456,6 +2546,7 @@ private fun SamirPlaybackSpeedCard(
                     )
                 }
 
+                // [+] 0.05x button
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -2475,6 +2566,7 @@ private fun SamirPlaybackSpeedCard(
                 }
             }
 
+            // Bottom Row: Preset Pills (0.75x, 1.0x, 1.25x, 1.5x, 2.0x)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2636,6 +2728,15 @@ private fun formatDurationMs(ms: Long): String {
     }
 }
 
+/**
+ * Dual-Layer Ad-Blocked Embed Engine:
+ * Layer 1 (Hidden Auto-Play Sniffer): Hides the website embed behind a clean loading curtain,
+ * automatically triggers playback via JS so lazy `.m3u8` / `.mp4` streams fire immediately,
+ * and seamlessly upgrades to native `LumiNativeProVideoPlayer` (ExoPlayer) the instant a stream is sniffed.
+ * Layer 2 (Custom ExoPlayer Skin over Hidden-UI HTML5 `<video>`): For `blob:` / encrypted embeds that
+ * cannot run in native ExoPlayer, injects CSS to hide all third-party website controls/logos and mounts
+ * our exact Custom ExoPlayer HUD on top via a two-way JS bridge (`LumiVideoBridge` + `window.__lumiPlayer`).
+ */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun LumiSnifferWebPlayer(
@@ -2695,6 +2796,7 @@ private fun LumiSnifferWebPlayer(
     var rendererCrashCount by remember(embedUrl) { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
+    // Two-way bridged HTML5 <video> state
     var hasVideoBridge by remember(embedUrl) { mutableStateOf(false) }
     var isPlaying by remember(embedUrl) { mutableStateOf(false) }
     var isBuffering by remember(embedUrl) { mutableStateOf(true) }
@@ -2705,6 +2807,7 @@ private fun LumiSnifferWebPlayer(
     var hasUserManualSeeked by remember(embedUrl) { mutableStateOf(false) }
     var zeroGuardDeadlineMs by remember(embedUrl) { mutableLongStateOf(0L) }
 
+    // Custom ExoPlayer HUD state (matches LumiNativeProVideoPlayer 1:1)
     var showControls by remember(embedUrl) { mutableStateOf(true) }
     var isScreenLocked by remember(embedUrl) { mutableStateOf(false) }
     var playbackSpeed by remember(embedUrl) { mutableFloatStateOf(1.0f) }
@@ -2713,6 +2816,7 @@ private fun LumiSnifferWebPlayer(
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showAudioSubDialog by remember { mutableStateOf(false) }
 
+    // Fullscreen vertical swipe gesture state (Right = Volume, Left = Brightness)
     var activeGestureType by remember { mutableStateOf(GestureIndicatorType.NONE) }
     var gestureLevel by remember { mutableFloatStateOf(0.5f) }
     var gestureReleaseToken by remember { mutableLongStateOf(0L) }
@@ -2739,6 +2843,7 @@ private fun LumiSnifferWebPlayer(
         }
     }
 
+    // Auto-hide custom controls after 3.8s while playing
     LaunchedEffect(showControls, isPlaying, showSpeedDialog, showAudioSubDialog, showSniffingCurtain) {
         if (!showSniffingCurtain && showControls && isPlaying && !showSpeedDialog && !showAudioSubDialog) {
             delay(3800L)
@@ -2746,11 +2851,15 @@ private fun LumiSnifferWebPlayer(
         }
     }
 
+    // Smart curtain: stays up briefly while auto-tap/sniffer starts playback,
+    // and dismisses immediately the instant video playback/metadata attaches (max 2.8s)
     LaunchedEffect(embedUrl, effectiveEnableSniffing) {
         delay(if (effectiveEnableSniffing) 2800L else 2600L)
         showSniffingCurtain = false
     }
 
+    // Dead-embed watchdog: if a broken primary embed (or a Sub-only anime's /dub ZokoAnime URL)
+    // fails to sniff a direct stream AND never attaches a playable <video>, auto-advance quickly to the next server.
     LaunchedEffect(embedUrl, hasSniffed, hasVideoBridge, isPlaying, duration) {
         if (hasSniffed || hasVideoBridge || isPlaying || duration > 0L) return@LaunchedEffect
         val isZokoDubAttempt = embedUrl.contains("zokoanime.video", ignoreCase = true) &&
@@ -2768,6 +2877,8 @@ private fun LumiSnifferWebPlayer(
         }
     }
 
+    // Dispatches a genuine native Android finger tap (isTrusted: true in Chromium) at the center of the WebView
+    // to trigger splash Play buttons on hosts like short.icu / abysscdn that ignore synthetic JS .click()
     val dispatchTrustedCenterTap: () -> Unit = {
         webViewRef?.let { wv ->
             runCatching {
@@ -2795,6 +2906,7 @@ private fun LumiSnifferWebPlayer(
         }
     }
 
+    // Auto-start embed players (like short.icu / abysscdn) that require a real trusted tap on their center Play button
     LaunchedEffect(embedUrl, isPageLoading, hasVideoBridge, isPlaying, duration) {
         if (hasVideoBridge && (isPlaying || duration > 0L)) return@LaunchedEffect
         val tapDelays = longArrayOf(650L, 900L, 1200L, 1500L)
@@ -2935,380 +3047,383 @@ private fun LumiSnifferWebPlayer(
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
-                        addJavascriptInterface(
-                            object {
-                                @JavascriptInterface
-                                fun onStreamFound(foundUrl: String, pageRef: String) {
-                                    if (!latestEffectiveEnableSniffing || hasSniffed) return
-                                    val clean = foundUrl.trim()
-                                    if (AnimeStreamResolver.isDirectVideoStreamUrl(clean) && !isBlockedAdOrTrackerUrl(clean)) {
-                                        post {
-                                            if (!latestEffectiveEnableSniffing || hasSniffed) return@post
-                                            hasSniffed = true
-                                            val ref = when {
-                                                pageRef.startsWith("http") && !pageRef.contains("about:blank") -> pageRef
-                                                embedUrl.startsWith("http") -> embedUrl
-                                                else -> effectiveBaseReferer
-                                            }
-                                            val origin = runCatching {
-                                                val u = Uri.parse(ref)
-                                                "${u.scheme}://${u.host}"
-                                            }.getOrDefault("")
-                                            stopLoading()
-                                            loadUrl("about:blank")
-                                            latestOnStreamSniffed(
-                                                SniffedVideoStream(
-                                                    url = clean,
-                                                    headers = buildMap {
-                                                        put("User-Agent", effectiveUserAgent)
-                                                        if (ref.isNotBlank()) put("Referer", ref)
-                                                        if (origin.isNotBlank()) put("Origin", origin)
-                                                    },
-                                                    referer = ref
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
-
-                                @JavascriptInterface
-                                fun onPlayerError(reason: String) {
-                                    if (hasSniffed || hasVideoBridge || hasTriggeredEmbedError) return
+                    // Layer 1: Direct Stream Sniffer JS Interface
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun onStreamFound(foundUrl: String, pageRef: String) {
+                                if (!latestEffectiveEnableSniffing || hasSniffed) return
+                                val clean = foundUrl.trim()
+                                if (AnimeStreamResolver.isDirectVideoStreamUrl(clean) && !isBlockedAdOrTrackerUrl(clean)) {
                                     post {
-                                        if (!hasSniffed && !hasVideoBridge && !hasTriggeredEmbedError) {
-                                            hasTriggeredEmbedError = true
-                                            latestOnEmbedErrorOrTimeout()
+                                        if (!latestEffectiveEnableSniffing || hasSniffed) return@post
+                                        hasSniffed = true
+                                        val ref = when {
+                                            pageRef.startsWith("http") && !pageRef.contains("about:blank") -> pageRef
+                                            embedUrl.startsWith("http") -> embedUrl
+                                            else -> effectiveBaseReferer
                                         }
-                                    }
-                                }
-                            },
-                            "LumiSniffer"
-                        )
-
-                        addJavascriptInterface(
-                            object {
-                                @JavascriptInterface
-                                fun onVideoState(
-                                    currentMs: Long,
-                                    durationMs: Long,
-                                    playing: Boolean,
-                                    buffering: Boolean,
-                                    ended: Boolean,
-                                    attached: Boolean
-                                ) {
-                                    post {
-                                        if (hasSniffed) return@post
-                                        if (attached) {
-                                            hasVideoBridge = true
-                                            isPlaying = playing
-                                            isBuffering = buffering && !playing
-                                            if (durationMs > 0L && durationMs != duration) {
-                                                duration = durationMs
-                                            }
-                                            if (playing || currentMs > 0L || durationMs > 0L) {
-                                                showSniffingCurtain = false
-                                            }
-
-                                            val nowMs = System.currentTimeMillis()
-                                            var forcedZeroReset = false
-                                            if (!hasAppliedInitialResume && durationMs > 5000L) {
-                                                hasAppliedInitialResume = true
-                                                if (latestResumePosMs > 2000L && latestResumePosMs < durationMs - 3000L) {
-                                                    evaluateJavascript("window.__lumiPlayer && window.__lumiPlayer.seekToMs($latestResumePosMs);", null)
-                                                } else {
-                                                    zeroGuardDeadlineMs = nowMs + 3500L
-                                                    if (currentMs > 3000L) {
-                                                        forcedZeroReset = true
-                                                        currentPos = 0L
-                                                        evaluateJavascript("window.__lumiPlayer && window.__lumiPlayer.seekToMs(0);", null)
-                                                    }
-                                                }
-                                            } else if (latestResumePosMs <= 2000L &&
-                                                !hasUserManualSeeked &&
-                                                zeroGuardDeadlineMs > 0L &&
-                                                nowMs < zeroGuardDeadlineMs &&
-                                                currentMs > 4000L
-                                            ) {
-                                                forcedZeroReset = true
-                                                currentPos = 0L
-                                                evaluateJavascript("window.__lumiPlayer && window.__lumiPlayer.seekToMs(0);", null)
-                                            }
-
-                                            if (!forcedZeroReset) {
-                                                if (currentMs >= 0L && (showControls || kotlin.math.abs(currentMs - currentPos) >= 950L)) {
-                                                    currentPos = currentMs
-                                                }
-                                                if (currentMs > 1000L) {
-                                                    latestOnPositionChanged(currentMs)
-                                                }
-                                            }
-
-                                            if (ended && !hasTriggeredEnded && durationMs > 10_000L) {
-                                                hasTriggeredEnded = true
-                                                latestOnEnded()
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                            "LumiVideoBridge"
-                        )
-
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onCreateWindow(
-                                view: WebView?,
-                                isDialog: Boolean,
-                                isUserGesture: Boolean,
-                                resultMsg: android.os.Message?
-                            ): Boolean = false
-
-                            override fun getDefaultVideoPoster(): Bitmap =
-                                Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-                        }
-
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val reqUrl = request?.url?.toString().orEmpty()
-                                if (reqUrl.isBlank() ||
-                                    isBlockedAdOrTrackerUrl(reqUrl) ||
-                                    AnimeStreamResolver.isBlockedLandingPageUrl(reqUrl)
-                                ) {
-                                    return true
-                                }
-                                if (!request!!.isForMainFrame) return false
-                                val embedHost = runCatching { Uri.parse(embedUrl).host.orEmpty() }.getOrDefault("")
-                                val targetHost = runCatching { request.url.host.orEmpty() }.getOrDefault("")
-                                val isKnownPlayerHost = listOf(
-                                    "zephyrix", "zephyrflick", "ravok", "ascdn", "as-cdn", "cybervynx", "smoothpre",
-                                    "vidmoly", "streamwish", "filelions", "dood", "argon", "razorshell",
-                                    "animetoonhindi", "streambeta", "zipper", "rareanimes", "raretoons",
-                                    "awstream", "voe.sx", "streamtape", "mixdrop", "mp4upload", "short.icu",
-                                    "abysscdn", "abyss", "hydrax", "ok.ru", "filemoon", "lulustream",
-                                    "vtube", "allanime", "allmanga", "plyr", "vidstack",
-                                    "hianime", "zokoanime", "zokostream", "megacloud", "megaplay", "vidcloud",
-                                    "vidstreaming", "rapid-cloud", "dokicloud", "rabbitstream",
-                                    "sunshinerays", "breezy", "haildrop", "megafiles"
-                                ).any { targetHost.contains(it, ignoreCase = true) }
-                                return !(targetHost.equals(embedHost, ignoreCase = true) || isKnownPlayerHost)
-                            }
-
-                            override fun onReceivedHttpError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                errorResponse: WebResourceResponse?
-                            ) {
-                                super.onReceivedHttpError(view, request, errorResponse)
-                                val status = errorResponse?.statusCode ?: 0
-                                if (request?.isForMainFrame == true && status >= 400 &&
-                                    !hasSniffed && !hasVideoBridge && !hasTriggeredEmbedError
-                                ) {
-                                    view?.post {
-                                        if (!hasSniffed && !hasVideoBridge && !hasTriggeredEmbedError) {
-                                            hasTriggeredEmbedError = true
-                                            latestOnEmbedErrorOrTimeout()
-                                        }
-                                    }
-                                }
-                            }
-
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                error: WebResourceError?
-                            ) {
-                                super.onReceivedError(view, request, error)
-                                if (request?.isForMainFrame == true &&
-                                    !hasSniffed && !hasVideoBridge && !hasTriggeredEmbedError
-                                ) {
-                                    view?.post {
-                                        if (!hasSniffed && !hasVideoBridge && !hasTriggeredEmbedError) {
-                                            hasTriggeredEmbedError = true
-                                            latestOnEmbedErrorOrTimeout()
-                                        }
-                                    }
-                                }
-                            }
-
-                            override fun shouldInterceptRequest(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): WebResourceResponse? {
-                                val reqUrl = request?.url?.toString().orEmpty()
-                                if (isBlockedAdOrTrackerUrl(reqUrl)) {
-                                    return WebResourceResponse(
-                                        "text/plain",
-                                        "UTF-8",
-                                        ByteArrayInputStream(ByteArray(0))
-                                    )
-                                }
-                                if (latestEffectiveEnableSniffing && !hasSniffed && AnimeStreamResolver.isDirectVideoStreamUrl(reqUrl)) {
-                                    val reqHeaders = request?.requestHeaders.orEmpty()
-                                    val ref = reqHeaders["Referer"]
-                                        ?: reqHeaders["referer"]
-                                        ?: embedUrl.takeIf { it.startsWith("http") }
-                                        ?: effectiveBaseReferer
-                                    val origin = reqHeaders["Origin"]
-                                        ?: reqHeaders["origin"]
-                                        ?: runCatching {
+                                        val origin = runCatching {
                                             val u = Uri.parse(ref)
                                             "${u.scheme}://${u.host}"
                                         }.getOrDefault("")
-                                    view?.post {
-                                        if (latestEffectiveEnableSniffing && !hasSniffed) {
-                                            hasSniffed = true
-                                            view.stopLoading()
-                                            view.loadUrl("about:blank")
-                                            latestOnStreamSniffed(
-                                                SniffedVideoStream(
-                                                    url = reqUrl,
-                                                    headers = buildMap {
-                                                        put("User-Agent", effectiveUserAgent)
-                                                        if (ref.isNotBlank()) put("Referer", ref)
-                                                        if (origin.isNotBlank()) put("Origin", origin)
-                                                    },
-                                                    referer = ref
-                                                )
+                                        stopLoading()
+                                        loadUrl("about:blank")
+                                        latestOnStreamSniffed(
+                                            SniffedVideoStream(
+                                                url = clean,
+                                                headers = buildMap {
+                                                    put("User-Agent", effectiveUserAgent)
+                                                    if (ref.isNotBlank()) put("Referer", ref)
+                                                    if (origin.isNotBlank()) put("Origin", origin)
+                                                },
+                                                referer = ref
                                             )
-                                        }
-                                    }
-                                }
-                                if (request != null && !request.isForMainFrame) {
-                                    val cookieStr = runCatching {
-                                        CookieManager.getInstance().getCookie(reqUrl).orEmpty()
-                                    }.getOrDefault("")
-                                    val injectedSubframe = AnimeStreamResolver.fetchSubframeHtmlWithInjectedScript(
-                                        reqUrl = reqUrl,
-                                        requestHeaders = request.requestHeaders.orEmpty(),
-                                        fallbackReferer = effectiveBaseReferer,
-                                        cookies = cookieStr,
-                                        scriptToInject = LUMI_WEB_ISOLATION_JS
-                                    )
-                                    if (injectedSubframe != null) {
-                                        return WebResourceResponse(
-                                            "text/html",
-                                            injectedSubframe.first,
-                                            200,
-                                            "OK",
-                                            injectedSubframe.second,
-                                            ByteArrayInputStream(injectedSubframe.third)
                                         )
                                     }
                                 }
-                                return super.shouldInterceptRequest(view, request)
                             }
 
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                super.onPageStarted(view, url, favicon)
-                                view?.evaluateJavascript(LUMI_WEB_ISOLATION_JS, null)
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                isPageLoading = false
-                                view?.evaluateJavascript(LUMI_WEB_ISOLATION_JS, null)
-                            }
-
-                            override fun onRenderProcessGone(
-                                view: WebView?,
-                                detail: RenderProcessGoneDetail?
-                            ): Boolean {
-                                val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    detail?.didCrash() == true
-                                } else {
-                                    true
-                                }
-                                Log.w(
-                                    "LumiWebPlayer",
-                                    "WebView renderer gone (didCrash=$didCrash, crashCount=$rendererCrashCount) for $embedUrl"
-                                )
-                                val target = view ?: webViewRef
-                                if (webViewRef === target) {
-                                    webViewRef = null
-                                }
-                                destroyLumiWebViewSafely(target)
-                                if (!hasSniffed) {
-                                    if (rendererCrashCount < 1) {
-                                        rendererCrashCount += 1
-                                        isPageLoading = true
-                                        hasVideoBridge = false
-                                        isPlaying = false
-                                        isBuffering = true
-                                        rendererRecoveryNonce += 1
-                                    } else if (!hasTriggeredEmbedError) {
+                            @JavascriptInterface
+                            fun onPlayerError(reason: String) {
+                                if (hasSniffed || hasVideoBridge || hasTriggeredEmbedError) return
+                                post {
+                                    if (!hasSniffed && !hasVideoBridge && !hasTriggeredEmbedError) {
                                         hasTriggeredEmbedError = true
                                         latestOnEmbedErrorOrTimeout()
                                     }
                                 }
+                            }
+                        },
+                        "LumiSniffer"
+                    )
+
+                    // Layer 2: Two-Way HTML5 <video> Bridge for Custom ExoPlayer HUD Control
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun onVideoState(
+                                currentMs: Long,
+                                durationMs: Long,
+                                playing: Boolean,
+                                buffering: Boolean,
+                                ended: Boolean,
+                                attached: Boolean
+                            ) {
+                                post {
+                                    if (hasSniffed) return@post
+                                    if (attached) {
+                                        hasVideoBridge = true
+                                        isPlaying = playing
+                                        isBuffering = buffering && !playing
+                                        if (durationMs > 0L && durationMs != duration) {
+                                            duration = durationMs
+                                        }
+                                        if (playing || currentMs > 0L || durationMs > 0L) {
+                                            showSniffingCurtain = false
+                                        }
+
+                                        val nowMs = System.currentTimeMillis()
+                                        var forcedZeroReset = false
+                                        if (!hasAppliedInitialResume && durationMs > 5000L) {
+                                            hasAppliedInitialResume = true
+                                            if (latestResumePosMs > 2000L && latestResumePosMs < durationMs - 3000L) {
+                                                evaluateJavascript("window.__lumiPlayer && window.__lumiPlayer.seekToMs($latestResumePosMs);", null)
+                                            } else {
+                                                zeroGuardDeadlineMs = nowMs + 3500L
+                                                if (currentMs > 3000L) {
+                                                    forcedZeroReset = true
+                                                    currentPos = 0L
+                                                    evaluateJavascript("window.__lumiPlayer && window.__lumiPlayer.seekToMs(0);", null)
+                                                }
+                                            }
+                                        } else if (latestResumePosMs <= 2000L &&
+                                            !hasUserManualSeeked &&
+                                            zeroGuardDeadlineMs > 0L &&
+                                            nowMs < zeroGuardDeadlineMs &&
+                                            currentMs > 4000L
+                                        ) {
+                                            forcedZeroReset = true
+                                            currentPos = 0L
+                                            evaluateJavascript("window.__lumiPlayer && window.__lumiPlayer.seekToMs(0);", null)
+                                        }
+
+                                        if (!forcedZeroReset) {
+                                            if (currentMs >= 0L && (showControls || kotlin.math.abs(currentMs - currentPos) >= 950L)) {
+                                                currentPos = currentMs
+                                            }
+                                            if (currentMs > 1000L) {
+                                                latestOnPositionChanged(currentMs)
+                                            }
+                                        }
+
+                                        if (ended && !hasTriggeredEnded && durationMs > 10_000L) {
+                                            hasTriggeredEnded = true
+                                            latestOnEnded()
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "LumiVideoBridge"
+                    )
+
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onCreateWindow(
+                            view: WebView?,
+                            isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: android.os.Message?
+                        ): Boolean = false
+
+                        override fun getDefaultVideoPoster(): Bitmap =
+                            Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                    }
+
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val reqUrl = request?.url?.toString().orEmpty()
+                            if (reqUrl.isBlank() ||
+                                isBlockedAdOrTrackerUrl(reqUrl) ||
+                                AnimeStreamResolver.isBlockedLandingPageUrl(reqUrl)
+                            ) {
                                 return true
                             }
+                            if (!request!!.isForMainFrame) return false
+                            val embedHost = runCatching { Uri.parse(embedUrl).host.orEmpty() }.getOrDefault("")
+                            val targetHost = runCatching { request.url.host.orEmpty() }.getOrDefault("")
+                            val isKnownPlayerHost = listOf(
+                                "zephyrix", "zephyrflick", "ravok", "ascdn", "as-cdn", "cybervynx", "smoothpre",
+                                "vidmoly", "streamwish", "filelions", "dood", "argon", "razorshell",
+                                "animetoonhindi", "streambeta", "zipper", "rareanimes", "raretoons",
+                                "awstream", "voe.sx", "streamtape", "mixdrop", "mp4upload", "short.icu",
+                                "abysscdn", "abyss", "hydrax", "ok.ru", "filemoon", "lulustream",
+                                "vtube", "allanime", "allmanga", "plyr", "vidstack",
+                                "hianime", "zokoanime", "zokostream", "megacloud", "megaplay", "vidcloud",
+                                "vidstreaming", "rapid-cloud", "dokicloud", "rabbitstream",
+                                "sunshinerays", "breezy", "haildrop", "megafiles"
+                            ).any { targetHost.contains(it, ignoreCase = true) }
+                            return !(targetHost.equals(embedHost, ignoreCase = true) || isKnownPlayerHost)
                         }
 
-                        val baseRef = effectiveBaseReferer
-                        val lowerTarget = embedUrl.lowercase()
-                        val requiresIframeWrapper = listOf("abyss", "abysscdn", "hydrax", "short.icu", "blob:").any {
-                            lowerTarget.contains(it)
-                        }
-                        if (requiresIframeWrapper) {
-                            val safeIframeSrc = embedUrl.replace("\"", "&quot;")
-                            val iframeHtml = """
-                                <!DOCTYPE html>
-                                <html>
-                                <head>
-                                <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
-                                <style>
-                                html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;}
-                                iframe{position:fixed;inset:0;width:100%;height:100%;border:0;margin:0;padding:0;background:#000;}
-                                </style>
-                                <script>
-                                (function(){
-                                    function postToFrame(cmd, val) {
-                                        try {
-                                            var f = document.getElementById('lumi_iframe');
-                                            if (f && f.contentWindow) {
-                                                f.contentWindow.postMessage({ __lumiCmd: cmd, __lumiVal: val }, '*');
-                                            }
-                                        } catch(e) {}
+                        override fun onReceivedHttpError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            errorResponse: WebResourceResponse?
+                        ) {
+                            super.onReceivedHttpError(view, request, errorResponse)
+                            val status = errorResponse?.statusCode ?: 0
+                            if (request?.isForMainFrame == true && status >= 400 &&
+                                !hasSniffed && !hasVideoBridge && !hasTriggeredEmbedError
+                            ) {
+                                view?.post {
+                                    if (!hasSniffed && !hasVideoBridge && !hasTriggeredEmbedError) {
+                                        hasTriggeredEmbedError = true
+                                        latestOnEmbedErrorOrTimeout()
                                     }
-                                    window.__lumiPlayer = {
-                                        play: function() { postToFrame('play'); },
-                                        pause: function() { postToFrame('pause'); },
-                                        togglePlay: function() { postToFrame('togglePlay'); },
-                                        seekToMs: function(ms) { postToFrame('seekToMs', ms); },
-                                        seekByMs: function(deltaMs) { postToFrame('seekByMs', deltaMs); },
-                                        setSpeed: function(rate) { postToFrame('setSpeed', rate); },
-                                        setFitMode: function(fitMode) { postToFrame('setFitMode', fitMode); }
-                                    };
-                                })();
-                                </script>
-                                </head>
-                                <body>
-                                <iframe id="lumi_iframe" src="$safeIframeSrc" allowfullscreen="true" allow="autoplay; fullscreen; encrypted-media; picture-in-picture"></iframe>
-                                </body>
-                                </html>
-                            """.trimIndent()
-                            loadDataWithBaseURL(baseRef, iframeHtml, "text/html", "UTF-8", null)
-                        } else {
-                            val requestHeaders = buildMap {
-                                streamHeaders.forEach { (k, v) ->
-                                    if (!k.equals("User-Agent", ignoreCase = true) && v.isNotBlank()) {
-                                        put(k, v)
-                                    }
-                                }
-                                if (baseRef.isNotBlank()) {
-                                    put("Referer", baseRef)
                                 }
                             }
-                            loadUrl(embedUrl, requestHeaders)
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?
+                        ) {
+                            super.onReceivedError(view, request, error)
+                            if (request?.isForMainFrame == true &&
+                                !hasSniffed && !hasVideoBridge && !hasTriggeredEmbedError
+                            ) {
+                                view?.post {
+                                    if (!hasSniffed && !hasVideoBridge && !hasTriggeredEmbedError) {
+                                        hasTriggeredEmbedError = true
+                                        latestOnEmbedErrorOrTimeout()
+                                    }
+                                }
+                            }
+                        }
+
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val reqUrl = request?.url?.toString().orEmpty()
+                            if (isBlockedAdOrTrackerUrl(reqUrl)) {
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "UTF-8",
+                                    ByteArrayInputStream(ByteArray(0))
+                                )
+                            }
+                            if (latestEffectiveEnableSniffing && !hasSniffed && AnimeStreamResolver.isDirectVideoStreamUrl(reqUrl)) {
+                                val reqHeaders = request?.requestHeaders.orEmpty()
+                                val ref = reqHeaders["Referer"]
+                                    ?: reqHeaders["referer"]
+                                    ?: embedUrl.takeIf { it.startsWith("http") }
+                                    ?: effectiveBaseReferer
+                                val origin = reqHeaders["Origin"]
+                                    ?: reqHeaders["origin"]
+                                    ?: runCatching {
+                                        val u = Uri.parse(ref)
+                                        "${u.scheme}://${u.host}"
+                                    }.getOrDefault("")
+                                view?.post {
+                                    if (latestEffectiveEnableSniffing && !hasSniffed) {
+                                        hasSniffed = true
+                                        view.stopLoading()
+                                        view.loadUrl("about:blank")
+                                        latestOnStreamSniffed(
+                                            SniffedVideoStream(
+                                                url = reqUrl,
+                                                headers = buildMap {
+                                                    put("User-Agent", effectiveUserAgent)
+                                                    if (ref.isNotBlank()) put("Referer", ref)
+                                                    if (origin.isNotBlank()) put("Origin", origin)
+                                                },
+                                                referer = ref
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            if (request != null && !request.isForMainFrame) {
+                                val cookieStr = runCatching {
+                                    CookieManager.getInstance().getCookie(reqUrl).orEmpty()
+                                }.getOrDefault("")
+                                val injectedSubframe = AnimeStreamResolver.fetchSubframeHtmlWithInjectedScript(
+                                    reqUrl = reqUrl,
+                                    requestHeaders = request.requestHeaders.orEmpty(),
+                                    fallbackReferer = effectiveBaseReferer,
+                                    cookies = cookieStr,
+                                    scriptToInject = LUMI_WEB_ISOLATION_JS
+                                )
+                                if (injectedSubframe != null) {
+                                    return WebResourceResponse(
+                                        "text/html",
+                                        injectedSubframe.first,
+                                        200,
+                                        "OK",
+                                        injectedSubframe.second,
+                                        ByteArrayInputStream(injectedSubframe.third)
+                                    )
+                                }
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                            super.onPageStarted(view, url, favicon)
+                            view?.evaluateJavascript(LUMI_WEB_ISOLATION_JS, null)
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            isPageLoading = false
+                            view?.evaluateJavascript(LUMI_WEB_ISOLATION_JS, null)
+                        }
+
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: RenderProcessGoneDetail?
+                        ): Boolean {
+                            val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                detail?.didCrash() == true
+                            } else {
+                                true
+                            }
+                            Log.w(
+                                "LumiWebPlayer",
+                                "WebView renderer gone (didCrash=$didCrash, crashCount=$rendererCrashCount) for $embedUrl"
+                            )
+                            val target = view ?: webViewRef
+                            if (webViewRef === target) {
+                                webViewRef = null
+                            }
+                            destroyLumiWebViewSafely(target)
+                            if (!hasSniffed) {
+                                if (rendererCrashCount < 1) {
+                                    rendererCrashCount += 1
+                                    isPageLoading = true
+                                    hasVideoBridge = false
+                                    isPlaying = false
+                                    isBuffering = true
+                                    rendererRecoveryNonce += 1
+                                } else if (!hasTriggeredEmbedError) {
+                                    hasTriggeredEmbedError = true
+                                    latestOnEmbedErrorOrTimeout()
+                                }
+                            }
+                            return true
                         }
                     }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+
+                    val baseRef = effectiveBaseReferer
+                    val lowerTarget = embedUrl.lowercase()
+                    val requiresIframeWrapper = listOf("abyss", "abysscdn", "hydrax", "short.icu", "blob:").any {
+                        lowerTarget.contains(it)
+                    }
+                    if (requiresIframeWrapper) {
+                        val safeIframeSrc = embedUrl.replace("\"", "&quot;")
+                        val iframeHtml = """
+                            <!DOCTYPE html>
+                            <html>
+                            <head>
+                            <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
+                            <style>
+                            html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;}
+                            iframe{position:fixed;inset:0;width:100%;height:100%;border:0;margin:0;padding:0;background:#000;}
+                            </style>
+                            <script>
+                            (function(){
+                                function postToFrame(cmd, val) {
+                                    try {
+                                        var f = document.getElementById('lumi_iframe');
+                                        if (f && f.contentWindow) {
+                                            f.contentWindow.postMessage({ __lumiCmd: cmd, __lumiVal: val }, '*');
+                                        }
+                                    } catch(e) {}
+                                }
+                                window.__lumiPlayer = {
+                                    play: function() { postToFrame('play'); },
+                                    pause: function() { postToFrame('pause'); },
+                                    togglePlay: function() { postToFrame('togglePlay'); },
+                                    seekToMs: function(ms) { postToFrame('seekToMs', ms); },
+                                    seekByMs: function(deltaMs) { postToFrame('seekByMs', deltaMs); },
+                                    setSpeed: function(rate) { postToFrame('setSpeed', rate); },
+                                    setFitMode: function(fitMode) { postToFrame('setFitMode', fitMode); }
+                                };
+                            })();
+                            </script>
+                            </head>
+                            <body>
+                            <iframe id="lumi_iframe" src="$safeIframeSrc" allowfullscreen="true" allow="autoplay; fullscreen; encrypted-media; picture-in-picture"></iframe>
+                            </body>
+                            </html>
+                        """.trimIndent()
+                        loadDataWithBaseURL(baseRef, iframeHtml, "text/html", "UTF-8", null)
+                    } else {
+                        val requestHeaders = buildMap {
+                            streamHeaders.forEach { (k, v) ->
+                                if (!k.equals("User-Agent", ignoreCase = true) && v.isNotBlank()) {
+                                    put(k, v)
+                                }
+                            }
+                            if (baseRef.isNotBlank()) {
+                                put("Referer", baseRef)
+                            }
+                        }
+                        loadUrl(embedUrl, requestHeaders)
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
         }
 
+        // ==================== LAYER 2: CUSTOM EXOPLAYER HUD OVER HIDDEN-UI WEB VIDEO ====================
         if (!showSniffingCurtain) {
             Box(
                 modifier = Modifier
@@ -3406,6 +3521,7 @@ private fun LumiSnifferWebPlayer(
                     )
                 }
 
+                // Floating Volume / Brightness Pill Indicator
                 AnimatedVisibility(
                     visible = activeGestureType != GestureIndicatorType.NONE,
                     enter = fadeIn(),
@@ -3514,6 +3630,7 @@ private fun LumiSnifferWebPlayer(
                             }
                         }
                     } else if (!isFullscreen) {
+                        // Portrait Custom ExoPlayer HUD (matches Picture 3 / image_e7e0944b.png 1:1)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -3601,6 +3718,7 @@ private fun LumiSnifferWebPlayer(
                             }
                         }
                     } else {
+                        // Fullscreen Custom ExoPlayer Cinema HUD (matches Demon Slayer image_b09b419e.png 1:1)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -3760,6 +3878,7 @@ private fun LumiSnifferWebPlayer(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(18.dp)
                                     ) {
+                                        // Fit
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -3782,6 +3901,7 @@ private fun LumiSnifferWebPlayer(
                                             )
                                         }
 
+                                        // Language ([CC] Language -> opens two-column Audio & Subtitle overlay)
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -3808,6 +3928,7 @@ private fun LumiSnifferWebPlayer(
                                             )
                                         }
 
+                                        // Playback Speed (1x -> opens Samir-style 0.05x Playback Speed modal)
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -3834,6 +3955,7 @@ private fun LumiSnifferWebPlayer(
                                             )
                                         }
 
+                                        // Quality badge (720P)
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(8.dp))
@@ -3867,6 +3989,7 @@ private fun LumiSnifferWebPlayer(
                     }
                 }
 
+                // In-Player Two-Column Audio & Subtitle Overlay for Embed Player
                 AnimatedVisibility(
                     visible = showAudioSubDialog,
                     enter = fadeIn(),
@@ -4019,6 +4142,7 @@ private fun LumiSnifferWebPlayer(
                     }
                 }
 
+                // Playback Speed Modal (shared Samir-style 0.05x speed dialog)
                 if (showSpeedDialog) {
                     Box(
                         modifier = Modifier
@@ -4040,6 +4164,7 @@ private fun LumiSnifferWebPlayer(
             }
         }
 
+        // Hidden Auto-Play Sniffing Curtain: keeps third-party player completely hidden while sniffing `.m3u8` or starting `<video>`
         if (showSniffingCurtain && !hasSniffed) {
             Box(
                 modifier = Modifier
@@ -4074,6 +4199,8 @@ private const val LUMI_WEB_ISOLATION_JS = """
 (function() {
     try {
         window.open = function() { return null; };
+
+        // Purge third-party player's cached resume timestamps (prevents jumping to stale 17:52!)
         if (!window.__lumiStorageCleaned) {
             window.__lumiStorageCleaned = true;
             try {
@@ -4107,6 +4234,11 @@ private const val LUMI_WEB_ISOLATION_JS = """
             } catch(e) {}
         }
 
+        // IMPORTANT:
+        // 1) NEVER force opaque background:#000 or z-index:2147483640 on <video>, because hosts like
+        //    abysscdn/short.icu render video frames onto a <canvas> while keeping <video> hidden!
+        // 2) Scope third-party UI hiding behind html.lumi-playing-active so splash Play buttons remain
+        //    100% clickable for our native MotionEvent auto-tap until video playback actually starts!
         var style = document.getElementById('lumi-fit-style');
         if (!style && (document.head || document.documentElement)) {
             style = document.createElement('style');
@@ -4632,6 +4764,8 @@ private const val LUMI_WEB_ISOLATION_JS = """
 })();
 """
 
+// ==================== Controls Deck & Server Bar (Preserved UI) ====================
+
 private val AnimeAccentTeal = AnimeEmerald
 private val AnimeAccentPurple = Color(0xFF7C3AED)
 
@@ -4665,6 +4799,7 @@ fun AnimePlayerDeck(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // Save / Bookmark toggle pill (strict monochrome liquid glass)
         AnimeGhostButton(
             onClick = onToggleSave,
             testTag = "anime_detail_save_btn"
@@ -4683,6 +4818,7 @@ fun AnimePlayerDeck(
             )
         }
 
+        // MovieBox-style Multi-Episode Download pill
         AnimeGhostButton(
             onClick = onOpenDownloadSheet,
             testTag = "anime_detail_download_btn"
