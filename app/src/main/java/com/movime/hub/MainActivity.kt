@@ -199,7 +199,7 @@ private fun MovimeHubRoot(
                 onEmbeddedAudioTracksChanged = { tracks, active ->
                     animeViewModel.onEmbeddedAudioTracksDetected(tracks, active)
                 },
-                onRescueWithHiAnime = { animeViewModel.triggerHiAnimePlaybackRescue() }
+                onRescueWithHiAnime = { animeViewModel.rescueActiveEpisodeWithHiAnime() }
             )
         }
 
