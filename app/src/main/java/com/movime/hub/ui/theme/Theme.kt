@@ -14,7 +14,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
@@ -25,11 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 
 val PitchBlack = Color(0xFF000000)
 val GlassCardFill = Color(0x94121216)
@@ -39,6 +34,11 @@ val GlassInputFill = Color(0x9E14141A)
 val PureWhite = Color(0xFFFFFFFF)
 val TextSecondary = Color(0xFFB3B8C2)
 val TextMuted = Color(0xFF7A808C)
+
+// Legacy symbol compatibility for migrated Anime UI files
+val SpotifyBlack = PitchBlack
+val SpotifyGreen = PureWhite
+val AmbientEmeraldRadial = Color(0x12FFFFFF)
 
 val SpecularGlassBorderBrush: Brush = Brush.linearGradient(
     colors = listOf(
@@ -78,9 +78,6 @@ fun MovimeHubTheme(content: @Composable () -> Unit) {
     )
 }
 
-/**
- * Pure monochrome liquid-glass surface with frosted translucent fill and specular top-left highlight border.
- */
 fun Modifier.liquidGlassSurface(
     shape: Shape,
     fillColor: Color = GlassCardFill,
@@ -94,9 +91,12 @@ fun Modifier.liquidGlassSurface(
         shape = shape
     )
 
-/**
- * Subtle ambient monochrome radial glow behind pitch-black screens.
- */
+fun Modifier.emeraldGlassSurface(
+    shape: Shape,
+    fillColor: Color = GlassCardFill,
+    isSelected: Boolean = false
+): Modifier = liquidGlassSurface(shape = shape, fillColor = fillColor, isSelected = isSelected)
+
 fun Modifier.ambientGlassBackdrop(): Modifier = this.drawBehind {
     drawRect(color = PitchBlack)
     drawCircle(
@@ -110,9 +110,8 @@ fun Modifier.ambientGlassBackdrop(): Modifier = this.drawBehind {
     )
 }
 
-/**
- * Fluid spring-compression touch feedback for liquid-glass cards, pills, and buttons.
- */
+fun Modifier.ambientEmeraldBackdrop(): Modifier = ambientGlassBackdrop()
+
 fun Modifier.liquidGlassTouchFeedback(pressedScale: Float = 0.965f): Modifier = composed {
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
@@ -138,35 +137,4 @@ fun Modifier.liquidGlassTouchFeedback(pressedScale: Float = 0.965f): Modifier = 
                 }
             }
         }
-}
-
-@Composable
-fun rememberOptimizedImageRequest(url: String, maxDecodeSizePx: Int = 480): ImageRequest {
-    val ctx = LocalContext.current
-    return remember(url, maxDecodeSizePx) {
-        ImageRequest.Builder(ctx)
-            .data(url)
-            .size(maxDecodeSizePx)
-            .crossfade(true)
-            .build()
-    }
-}
-
-@Composable
-fun OptimizedAsyncImage(
-    imageUrl: String,
-    contentDescription: String?,
-    modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop,
-    alignment: Alignment = Alignment.Center,
-    maxDecodeSizePx: Int = 480
-) {
-    val req = rememberOptimizedImageRequest(imageUrl, maxDecodeSizePx)
-    AsyncImage(
-        model = req,
-        contentDescription = contentDescription,
-        contentScale = contentScale,
-        alignment = alignment,
-        modifier = modifier
-    )
 }
