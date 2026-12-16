@@ -794,7 +794,873 @@ private fun AnimePlayerPlaceholderMessage(
         }
     }
 }
-IconButton(
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun LumiNativeProVideoPlayer(
+    stream: SniffedVideoStream,
+    title: String,
+    isFullscreen: Boolean,
+    resumePositionMs: Long,
+    resumeToken: Long,
+    preferredAudioLanguage: String,
+    availableAudioLanguages: List<String> = emptyList(),
+    onToggleFullscreen: () -> Unit,
+    onEpisodeEnded: () -> Unit,
+    onPositionChanged: (Long) -> Unit,
+    onProgressUpdated: (Long, Long) -> Unit = { _, _ -> },
+    onSelectAudioLanguage: (String) -> Unit = {},
+    onEmbeddedAudioTracksChanged: (List<String>, String) -> Unit = { _, _ -> },
+    onStreamErrorOrTimeout: () -> Unit
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestOnEnded by rememberUpdatedState(onEpisodeEnded)
+    val latestOnPositionChanged by rememberUpdatedState(onPositionChanged)
+    val latestOnProgressUpdated by rememberUpdatedState(onProgressUpdated)
+    val latestOnSelectAudioLanguage by rememberUpdatedState(onSelectAudioLanguage)
+    val latestOnEmbeddedAudioTracksChanged by rememberUpdatedState(onEmbeddedAudioTracksChanged)
+    val latestOnStreamError by rememberUpdatedState(onStreamErrorOrTimeout)
+    val latestPreferredAudioLanguage by rememberUpdatedState(preferredAudioLanguage)
+
+    var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var hasRenderedFirstFrame by remember { mutableStateOf(false) }
+    var currentPos by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf(0L) }
+    var showControls by remember { mutableStateOf(true) }
+    var isScreenLocked by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var seekAnimText by remember { mutableStateOf<String?>(null) }
+
+    var showSpeedDialog by remember { mutableStateOf(false) }
+    var showQualityDialog by remember { mutableStateOf(false) }
+    var showAudioSubDialog by remember { mutableStateOf(false) }
+    var isSubtitleDisabled by remember { mutableStateOf(false) }
+    var isAutoQualitySelected by remember { mutableStateOf(true) }
+
+    var activeGestureType by remember { mutableStateOf(GestureIndicatorType.NONE) }
+    var gestureLevel by remember { mutableFloatStateOf(0.5f) }
+    var gestureReleaseToken by remember { mutableLongStateOf(0L) }
+
+    var videoQualities by remember { mutableStateOf<List<PlayerTrackOption>>(emptyList()) }
+    var audioTracks by remember { mutableStateOf<List<PlayerTrackOption>>(emptyList()) }
+    var subtitleTracks by remember { mutableStateOf<List<PlayerTrackOption>>(emptyList()) }
+    var currentTracksSnapshot by remember { mutableStateOf<Tracks?>(null) }
+    var appliedResumeToken by remember { mutableLongStateOf(-1L) }
+
+    LaunchedEffect(isFullscreen) {
+        if (!isFullscreen) {
+            isScreenLocked = false
+            showAudioSubDialog = false
+            showQualityDialog = false
+        }
+    }
+
+    LaunchedEffect(gestureReleaseToken) {
+        if (gestureReleaseToken > 0L) {
+            delay(900L)
+            activeGestureType = GestureIndicatorType.NONE
+        }
+    }
+
+    val exoPlayer = remember(stream.offlineDownloadId, stream.url) {
+        val downloadController = AnimeDownloadController.getInstance(context)
+        val offlineMediaItem = if (stream.offlineDownloadId.isNotBlank()) {
+            downloadController.getCompletedMediaItem(stream.offlineDownloadId)
+        } else {
+            null
+        }
+
+        val dataSourceFactory: DataSource.Factory
+        val mediaItem: MediaItem
+
+        if (offlineMediaItem != null) {
+            dataSourceFactory = downloadController.buildOfflineCacheDataSourceFactory()
+            mediaItem = offlineMediaItem
+        } else {
+            val mergedHeaders = buildMap {
+                putAll(stream.headers)
+                val cookieMgr = runCatching { CookieManager.getInstance() }.getOrNull()
+                if (cookieMgr != null && !containsKey("Cookie")) {
+                    val streamCookie = runCatching { cookieMgr.getCookie(stream.url) }.getOrNull().orEmpty()
+                    val sameHostAsRef = runCatching {
+                        val sHost = Uri.parse(stream.url).host.orEmpty()
+                        val rHost = Uri.parse(stream.referer).host.orEmpty()
+                        sHost.isNotBlank() && sHost.equals(rHost, ignoreCase = true)
+                    }.getOrDefault(false)
+                    val refCookie = if (sameHostAsRef && stream.referer.isNotBlank()) {
+                        runCatching { cookieMgr.getCookie(stream.referer) }.getOrNull().orEmpty()
+                    } else ""
+                    val bestCookie = streamCookie.ifBlank { refCookie }
+                    if (bestCookie.isNotBlank()) {
+                        put("Cookie", bestCookie)
+                    }
+                }
+            }
+            val requestProps = mergedHeaders.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+
+            dataSourceFactory = Ipv4OkHttpDataSource.Factory(
+                client = AnimeStreamResolver.ipv4StreamHttpClient,
+                userAgent = mergedHeaders["User-Agent"] ?: PLAYER_UA,
+                defaultHeaders = requestProps
+            )
+
+            val lowerUrl = stream.url.lowercase(Locale.US)
+            val isHlsUrl = stream.isHls ||
+                lowerUrl.contains(".m3u8") ||
+                lowerUrl.contains("m3u8") ||
+                lowerUrl.contains("master.txt") ||
+                lowerUrl.contains("/hls/") ||
+                lowerUrl.contains("/manifest")
+
+            mediaItem = MediaItem.Builder()
+                .setUri(Uri.parse(stream.url))
+                .apply {
+                    if (isHlsUrl) {
+                        setMimeType(MimeTypes.APPLICATION_M3U8)
+                    }
+                }
+                .build()
+        }
+
+        val animeAudioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        val smoothLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        ExoPlayer.Builder(context)
+            .setLoadControl(smoothLoadControl)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory))
+            .setAudioAttributes(animeAudioAttributes, true)
+            .build().apply {
+                setMediaItem(mediaItem)
+                if (resumePositionMs > 500L) {
+                    seekTo(resumePositionMs)
+                }
+                prepare()
+                playWhenReady = true
+            }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.pause()
+                isPlaying = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(exoPlayer, resumeToken) {
+        if (resumeToken != appliedResumeToken && resumePositionMs > 500L) {
+            appliedResumeToken = resumeToken
+            if (kotlin.math.abs(exoPlayer.currentPosition - resumePositionMs) > 1200L) {
+                exoPlayer.seekTo(resumePositionMs)
+            }
+        }
+    }
+
+    var exoErrorRetryCount by remember(stream.url) { mutableIntStateOf(0) }
+
+    LaunchedEffect(currentTracksSnapshot, preferredAudioLanguage) {
+        val tracks = currentTracksSnapshot ?: return@LaunchedEffect
+        applyAudioTrackSelection(exoPlayer, tracks, preferredAudioLanguage)
+    }
+
+    LaunchedEffect(exoPlayer) {
+        delay(20_000L)
+        val hasLoadedManifestOrTracks = currentTracksSnapshot != null ||
+            audioTracks.isNotEmpty() ||
+            videoQualities.isNotEmpty() ||
+            exoPlayer.bufferedPosition > 0L
+        if (!hasRenderedFirstFrame && !hasLoadedManifestOrTracks && isBuffering && exoPlayer.currentPosition < 500L) {
+            latestOnStreamError()
+        }
+    }
+
+    LaunchedEffect(exoPlayer) {
+        while (true) {
+            currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            duration = exoPlayer.duration.coerceAtLeast(0L)
+            isPlaying = exoPlayer.isPlaying
+            if (currentPos > 0L) {
+                hasRenderedFirstFrame = true
+                latestOnPositionChanged(currentPos)
+                latestOnProgressUpdated(currentPos, duration)
+            }
+            delay(500L)
+        }
+    }
+
+    LaunchedEffect(showControls, isPlaying, showSpeedDialog, showQualityDialog, showAudioSubDialog) {
+        if (showControls && isPlaying && !showSpeedDialog && !showQualityDialog && !showAudioSubDialog) {
+            delay(3800L)
+            showControls = false
+        }
+    }
+
+    LaunchedEffect(seekAnimText) {
+        if (seekAnimText != null) {
+            delay(650L)
+            seekAnimText = null
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    hasRenderedFirstFrame = true
+                } else if (playbackState == Player.STATE_ENDED) {
+                    latestOnEnded()
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                if (playing) hasRenderedFirstFrame = true
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (exoErrorRetryCount < 2 || hasRenderedFirstFrame) {
+                    exoErrorRetryCount += 1
+                    val savedPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    exoPlayer.prepare()
+                    if (savedPos > 1000L) {
+                        exoPlayer.seekTo(savedPos)
+                    }
+                    exoPlayer.playWhenReady = true
+                } else {
+                    latestOnStreamError()
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                currentTracksSnapshot = tracks
+                val vList = mutableListOf<PlayerTrackOption>()
+                val aList = mutableListOf<PlayerTrackOption>()
+                val sList = mutableListOf<PlayerTrackOption>()
+
+                tracks.groups.forEachIndexed { gIndex, group ->
+                    when (group.type) {
+                        C.TRACK_TYPE_VIDEO -> {
+                            for (i in 0 until group.length) {
+                                val format = group.getTrackFormat(i)
+                                if (format.height > 0) {
+                                    vList.add(
+                                        PlayerTrackOption(
+                                            label = "${format.height}P",
+                                            groupIndex = gIndex,
+                                            trackIndex = i,
+                                            isSelected = group.isTrackSelected(i),
+                                            height = format.height
+                                        )
+                                    )
+                                }
+                            }
+                        }
+
+                        C.TRACK_TYPE_AUDIO -> {
+                            for (i in 0 until group.length) {
+                                val format = group.getTrackFormat(i)
+                                val label = formatAudioTrackName(format, aList.size + 1)
+                                aList.add(
+                                    PlayerTrackOption(
+                                        label = label,
+                                        groupIndex = gIndex,
+                                        trackIndex = i,
+                                        isSelected = group.isTrackSelected(i),
+                                        rawLabel = format.label.orEmpty(),
+                                        langCode = format.language.orEmpty()
+                                    )
+                                )
+                            }
+                        }
+
+                        C.TRACK_TYPE_TEXT -> {
+                            for (i in 0 until group.length) {
+                                val format = group.getTrackFormat(i)
+                                val label = format.label
+                                    ?: format.language?.let { Locale(it).displayLanguage }
+                                    ?: "Subtitle ${sList.size + 1}"
+                                sList.add(
+                                    PlayerTrackOption(
+                                        label = label,
+                                        groupIndex = gIndex,
+                                        trackIndex = i,
+                                        isSelected = group.isTrackSelected(i)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                videoQualities = vList.distinctBy { it.height }.sortedByDescending { it.height }
+                audioTracks = aList
+                subtitleTracks = sList
+                isSubtitleDisabled = C.TRACK_TYPE_TEXT in exoPlayer.trackSelectionParameters.disabledTrackTypes
+                if (aList.isNotEmpty()) {
+                    val realLabels = aList.map { it.label }.distinct()
+                    val desired = latestPreferredAudioLanguage.trim()
+                    val matchedDesired = if (desired.isNotBlank()) {
+                        aList.firstOrNull {
+                            audioTrackMatchesTarget(
+                                formattedLabel = it.label,
+                                rawLabel = it.rawLabel,
+                                langCode = it.langCode,
+                                targetLanguage = desired
+                            )
+                        }
+                    } else null
+
+                    if (matchedDesired != null && !matchedDesired.isSelected) {
+                        applyAudioTrackSelection(exoPlayer, tracks, desired)
+                    }
+
+                    val activeLabel = matchedDesired?.label
+                        ?: aList.firstOrNull { it.isSelected }?.label
+                        ?: realLabels.first()
+                    latestOnEmbeddedAudioTracksChanged(realLabels, activeLabel)
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    val activeQualityButtonText = remember(videoQualities, isAutoQualitySelected) {
+        videoQualities.firstOrNull { it.isSelected }?.label
+            ?: videoQualities.firstOrNull()?.label
+            ?: "Auto"
+    }
+
+    val fitLabel = remember(resizeMode) {
+        when (resizeMode) {
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
+            AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Stretch"
+            else -> "Fit"
+        }
+    }
+
+    val cycleResizeMode: () -> Unit = {
+        resizeMode = when (resizeMode) {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+    }
+
+    val rewind10s: () -> Unit = {
+        val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+        exoPlayer.seekTo(target)
+        currentPos = target
+        seekAnimText = "-10s"
+    }
+
+    val forward10s: () -> Unit = {
+        val maxDur = exoPlayer.duration.coerceAtLeast(0L)
+        val target = if (maxDur > 0L) {
+            (exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
+        } else {
+            exoPlayer.currentPosition + 10_000L
+        }
+        exoPlayer.seekTo(target)
+        currentPos = target
+        seekAnimText = "+10s"
+    }
+
+    val togglePlayPause: () -> Unit = {
+        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+        isPlaying = exoPlayer.isPlaying
+    }
+
+    val applySpeed: (Float) -> Unit = { newSpeed ->
+        val stepped = ((newSpeed * 20f).roundToInt() / 20f).coerceIn(0.25f, 2.0f)
+        playbackSpeed = stepped
+        exoPlayer.playbackParameters = PlaybackParameters(stepped)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(isFullscreen, isScreenLocked, showSpeedDialog, showQualityDialog, showAudioSubDialog) {
+                detectTapGestures(
+                    onTap = {
+                        when {
+                            showAudioSubDialog -> showAudioSubDialog = false
+                            showQualityDialog -> showQualityDialog = false
+                            showSpeedDialog -> showSpeedDialog = false
+                            else -> showControls = !showControls
+                        }
+                    },
+                    onDoubleTap = { offset ->
+                        if (isScreenLocked || showAudioSubDialog || showQualityDialog || showSpeedDialog) {
+                            return@detectTapGestures
+                        }
+                        val width = size.width
+                        if (offset.x < width * 0.42f) {
+                            rewind10s()
+                        } else if (offset.x > width * 0.58f) {
+                            forward10s()
+                        } else {
+                            togglePlayPause()
+                        }
+                    }
+                )
+            }
+            .pointerInput(isFullscreen, isScreenLocked, showSpeedDialog, showQualityDialog, showAudioSubDialog) {
+                if (!isFullscreen || isScreenLocked || showSpeedDialog || showQualityDialog || showAudioSubDialog) {
+                    return@pointerInput
+                }
+                var isRightSideGesture = true
+                var dragFractionAccumulator = 0.5f
+
+                detectVerticalDragGestures(
+                    onDragStart = { startOffset ->
+                        isRightSideGesture = startOffset.x >= size.width * 0.5f
+                        if (isRightSideGesture) {
+                            val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                            val curVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC)?.coerceIn(0, maxVol) ?: 8
+                            dragFractionAccumulator = curVol.toFloat() / maxVol.toFloat()
+                            gestureLevel = dragFractionAccumulator
+                            activeGestureType = GestureIndicatorType.VOLUME
+                        } else {
+                            val winBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
+                            val initialBrightness = if (winBrightness in 0.0f..1.0f) {
+                                winBrightness
+                            } else {
+                                val sys = runCatching {
+                                    Settings.System.getInt(
+                                        context.contentResolver,
+                                        Settings.System.SCREEN_BRIGHTNESS,
+                                        128
+                                    )
+                                }.getOrDefault(128)
+                                (sys / 255f).coerceIn(0.05f, 1.0f)
+                            }
+                            dragFractionAccumulator = initialBrightness
+                            gestureLevel = dragFractionAccumulator
+                            activeGestureType = GestureIndicatorType.BRIGHTNESS
+                        }
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        val heightPx = size.height.coerceAtLeast(1).toFloat()
+                        val delta = (-dragAmount) / (heightPx * 0.72f)
+                        dragFractionAccumulator = (dragFractionAccumulator + delta).coerceIn(0f, 1f)
+                        gestureLevel = dragFractionAccumulator
+
+                        if (isRightSideGesture) {
+                            activeGestureType = GestureIndicatorType.VOLUME
+                            audioManager?.let { am ->
+                                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                val targetVol = (dragFractionAccumulator * maxVol).roundToInt().coerceIn(0, maxVol)
+                                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                            }
+                        } else {
+                            activeGestureType = GestureIndicatorType.BRIGHTNESS
+                            activity?.window?.let { win ->
+                                val lp = win.attributes
+                                lp.screenBrightness = dragFractionAccumulator.coerceIn(0.02f, 1.0f)
+                                win.attributes = lp
+                            }
+                        }
+                    },
+                    onDragEnd = { gestureReleaseToken = System.currentTimeMillis() },
+                    onDragCancel = { gestureReleaseToken = System.currentTimeMillis() }
+                )
+            }
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = false
+                    this.resizeMode = resizeMode
+                    keepScreenOn = true
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+            },
+            update = { view ->
+                view.player = exoPlayer
+                view.resizeMode = resizeMode
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        if (isBuffering) {
+            CircularProgressIndicator(
+                color = AnimeEmerald,
+                strokeWidth = 3.dp,
+                modifier = Modifier
+                    .size(42.dp)
+                    .align(Alignment.Center)
+            )
+        }
+
+        AnimatedVisibility(
+            visible = activeGestureType != GestureIndicatorType.NONE,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 24.dp)
+        ) {
+            Surface(
+                color = Color(0xD91A1D24),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    val icon = when (activeGestureType) {
+                        GestureIndicatorType.BRIGHTNESS -> Icons.Default.WbSunny
+                        else -> if (gestureLevel <= 0.01f) {
+                            Icons.AutoMirrored.Filled.VolumeOff
+                        } else {
+                            Icons.AutoMirrored.Filled.VolumeUp
+                        }
+                    }
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(116.dp)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.25f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(gestureLevel.coerceIn(0f, 1f))
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White)
+                        )
+                    }
+                }
+            }
+        }
+
+        seekAnimText?.let { feedback ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = feedback,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showControls && !showSpeedDialog && !showQualityDialog && !showAudioSubDialog,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            if (isFullscreen && isScreenLocked) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 24.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .border(1.dp, AnimeEmerald.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .clickable {
+                                isScreenLocked = false
+                                showControls = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("player_tap_to_unlock_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Unlock Screen",
+                            tint = AnimeEmerald,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "Tap to Unlock",
+                            color = Color.White,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            } else if (!isFullscreen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.10f),
+                                    Color.Black.copy(alpha = 0.18f),
+                                    Color.Black.copy(alpha = 0.68f)
+                                )
+                            )
+                        )
+                ) {
+                    HalkaTransparentCenterControls(
+                        isPlaying = isPlaying,
+                        isFullscreen = false,
+                        onRewind10s = rewind10s,
+                        onTogglePlayPause = togglePlayPause,
+                        onForward10s = forward10s,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(
+                            onClick = togglePlayPause,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        SlimVideoSeekBar(
+                            value = if (duration > 0L) (currentPos.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f,
+                            onValueChange = { fraction ->
+                                if (duration > 0L) {
+                                    val newPos = (fraction * duration).toLong()
+                                    currentPos = newPos
+                                    exoPlayer.seekTo(newPos)
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        Text(
+                            text = "${formatDurationMs(currentPos)}/${formatDurationMs(duration)}",
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+
+                        IconButton(
+                            onClick = cycleResizeMode,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AspectRatio,
+                                contentDescription = "Screen Fit: $fitLabel",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onToggleFullscreen,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .testTag("player_fullscreen_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Fullscreen,
+                                contentDescription = "Enter Fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.62f),
+                                    Color.Black.copy(alpha = 0.18f),
+                                    Color.Black.copy(alpha = 0.18f),
+                                    Color.Black.copy(alpha = 0.72f)
+                                )
+                            )
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onToggleFullscreen,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Exit Fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = title,
+                            color = Color.White,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 24.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.26f))
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                            .clickable {
+                                isScreenLocked = true
+                                showControls = false
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("player_tap_to_lock_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LockOpen,
+                            contentDescription = "Tap to Lock",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Tap to Lock",
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    HalkaTransparentCenterControls(
+                        isPlaying = isPlaying,
+                        isFullscreen = true,
+                        onRewind10s = rewind10s,
+                        onTogglePlayPause = togglePlayPause,
+                        onForward10s = forward10s,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = formatDurationMs(currentPos),
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+
+                            SlimVideoSeekBar(
+                                value = if (duration > 0L) (currentPos.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f,
+                                onValueChange = { fraction ->
+                                    if (duration > 0L) {
+                                        val newPos = (fraction * duration).toLong()
+                                        currentPos = newPos
+                                        exoPlayer.seekTo(newPos)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            Text(
+                                text = formatDurationMs(duration),
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                IconButton(
+                                    onClick = togglePlayPause,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = if (isPlaying) "Pause" else "Play",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                IconButton(
                                     onClick = { latestOnEnded() },
                                     modifier = Modifier
                                         .size(34.dp)
