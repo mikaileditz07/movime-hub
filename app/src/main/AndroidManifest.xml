@@ -10,6 +10,8 @@
     <application
         android:name=".MovimeApp"
         android:allowBackup="true"
+        android:icon="@drawable/movime_logo"
+        android:roundIcon="@drawable/movime_logo"
         android:label="Movime Hub"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
