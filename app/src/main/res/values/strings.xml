@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Movime Hub</string>
+    <string name="anime_hub_badge">STREAM</string>
+    <string name="anime_my_library">My Library</string>
+    <string name="anime_search_placeholder">Search anime, movies, web-series…</string>
+    <string name="anime_search_button">Search</string>
+    <string name="anime_see_all">See All</string>
+    <string name="anime_status_syncing">Syncing live catalog…</string>
+    <string name="anime_resources">Resources</string>
+    <string name="anime_full_movie">Full Movie</string>
+    <string name="anime_more_like_this">More Like This</string>
+    <string name="anime_select_audio">Select Audio / Dub</string>
+    <string name="anime_select_server">Select Server</string>
+    <string name="anime_download_action">Download</string>
+    <string name="anime_download_select_all">Select All</string>
+    <string name="anime_download_queue_title">Movime Hub Offline Downloads</string>
+</resources>
