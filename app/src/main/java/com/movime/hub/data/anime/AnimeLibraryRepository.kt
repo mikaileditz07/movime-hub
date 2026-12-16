@@ -9,11 +9,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/**
- * Zero-Firebase drop-in replacement for legacy `AnimeLibraryRepository`.
- * Delegates 100% locally to [MovimeLocalStore] so `AnimeDetailOverlay`, `AnimeHubViewModel`,
- * and `MovimeLibraryScreen` share the exact same Saved & Watch History state with zero Firestore.
- */
 class AnimeLibraryRepository private constructor(context: Context) {
 
     companion object {
