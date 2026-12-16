@@ -1,4 +1,0 @@
--keep class com.movime.hub.model.** { *; }
--keep class com.movime.hub.data.** { *; }
--dontwarn org.jsoup.**
--dontwarn okhttp3.**
