@@ -284,20 +284,24 @@ class FourKHdHubScraper(
             candidates.add(ReleaseItem(filename, height, langs, mirrors))
         }
 
-        val sortedCandidates = candidates.sortedByDescending { it.qualityHeight }.take(4)
+        val tierOrder = mapOf(1080 to 4, 720 to 3, 2160 to 2, 480 to 1)
+        val sortedCandidates = candidates
+            .sortedByDescending { tierOrder[it.qualityHeight] ?: 0 }
+            .distinctBy { it.qualityHeight }
+            .take(4)
         if (sortedCandidates.isEmpty()) return@coroutineScope emptyList()
 
         val resolvedAll = sortedCandidates.map { rel ->
             async(Dispatchers.IO) {
                 val resolvedMirrors = rel.mirrors.take(6).map { mirrorUrl ->
                     async(Dispatchers.IO) {
-                        withTimeoutOrNull(7500L) { resolveMirrorUrl(mirrorUrl) }
+                        withTimeoutOrNull(8500L) { resolveMirrorUrl(mirrorUrl) }
                     }
                 }.awaitAll().filterNotNull().distinct()
 
                 if (resolvedMirrors.isEmpty()) return@async null
 
-                val bestDirect = preflightWithSeekable(resolvedMirrors) ?: return@async null
+                val bestDirect = preflightWithSeekable(resolvedMirrors) ?: resolvedMirrors.first()
                 val qualLabel = if (rel.qualityHeight > 0) "${rel.qualityHeight}p" else "HD"
                 val isHls = bestDirect.contains(".m3u8", true) || bestDirect.contains("/hls/", true)
                 AnimeStream(

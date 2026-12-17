@@ -2152,7 +2152,7 @@ class AnimeHubRepository(
             queryTitle.substringBefore("(").substringBefore("[").substringBefore("|")
         ).ifBlank { queryTitle.substringBefore("(").substringBefore("[").trim() }
         if (cleanQ.isBlank()) return emptyList()
-        return withTimeoutOrNull(14000L) {
+        return withTimeoutOrNull(18000L) {
             val mbResults = movieBoxProvider.searchCatalogItems(cleanQ).ifEmpty {
                 val shortQ = cleanQ.split(" ").filter { it.isNotBlank() }.take(3).joinToString(" ")
                 if (shortQ.isNotBlank() && shortQ != cleanQ) movieBoxProvider.searchCatalogItems(shortQ) else emptyList()
@@ -2182,7 +2182,7 @@ class AnimeHubRepository(
             queryTitle.substringBefore("(").substringBefore("[").substringBefore("|")
         ).ifBlank { queryTitle.substringBefore("(").substringBefore("[").trim() }
         if (cleanQ.isBlank()) return null
-        return withTimeoutOrNull(16000L) {
+        return withTimeoutOrNull(20000L) {
             val results = fourKHdHubScraper.searchMoviesAndSeries(cleanQ).ifEmpty {
                 val shortQ = cleanQ.split(" ").filter { it.isNotBlank() }.take(3).joinToString(" ")
                 if (shortQ.isNotBlank() && shortQ != cleanQ) fourKHdHubScraper.searchMoviesAndSeries(shortQ) else emptyList()
@@ -2214,7 +2214,7 @@ class AnimeHubRepository(
             queryTitle.substringBefore("(").substringBefore("[").substringBefore("|")
         ).ifBlank { queryTitle.substringBefore("(").substringBefore("[").trim() }
         if (cleanQ.isBlank()) return emptyList()
-        return withTimeoutOrNull(14000L) {
+        return withTimeoutOrNull(18000L) {
             val results = hdHub4uScraper.searchMoviesAndSeries(cleanQ)
             val cand = results.firstOrNull {
                 UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 60

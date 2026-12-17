@@ -69,7 +69,8 @@ class HDHub4uScraper(
                 l.contains("hdhub4u.eat") || l.contains("hdhub4u.hot") || l.contains("hdhub4u.ms")
             ) return false
             if (l.trimEnd('/').endsWith("hdplay4u.tv") || l.trimEnd('/').endsWith("hubdrive.blog")) return false
-            return l.contains("playdrive") ||
+            return l.contains("hdplay4u") ||
+                l.contains("playdrive") ||
                 l.contains("hubcloud") ||
                 l.contains("pixeldrain") ||
                 l.contains("fsl") ||
@@ -100,22 +101,33 @@ class HDHub4uScraper(
                 listOf("Hindi", "English")
             }
 
-            // 0. Fast-path: PlayDrive embeds use encrypted window.__PA_PLAY__ + hls.js,
-            // so hand off immediately (0ms) to LumiSnifferWebPlayer to sniff .m3u8 cleanly.
-            if (rawUrl.contains("playdrive", ignoreCase = true)) {
+            // 0. Fast-path: PlayDrive / HDPlay4u embeds use encrypted window.__PA_PLAY__ + hls.js,
+            // so resolve /watch/ -> /video/... if needed and hand off to LumiSnifferWebPlayer to sniff .m3u8 cleanly.
+            if (rawUrl.contains("playdrive", ignoreCase = true) || rawUrl.contains("hdplay4u", ignoreCase = true)) {
+                val targetEmbedUrl = if (rawUrl.contains("hdplay4u", ignoreCase = true) && !rawUrl.contains("/video/", ignoreCase = true)) {
+                    val (_, watchHtml) = AnimeStreamResolver.fetchHtmlIpv4(rawUrl, baseRef)
+                    Regex(""""embedUrl"\s*:\s*"(https?:[^"]+/video/[^"]+)"""")
+                        .find(watchHtml)
+                        ?.groupValues
+                        ?.getOrNull(1)
+                        ?.replace("\\/", "/")
+                        ?: rawUrl
+                } else {
+                    rawUrl
+                }
                 return@withContext AnimeStream(
-                    label = server.name.ifBlank { "PlayDrive" },
+                    label = if (rawUrl.contains("hdplay4u", ignoreCase = true)) "HDPlay4u" else server.name.ifBlank { "PlayDrive" },
                     langs = explicitLangs,
-                    url = rawUrl,
+                    url = targetEmbedUrl,
                     type = AnimeStreamType.IFRAME,
                     kind = AnimeStreamKind.EMBED,
-                    refererUrl = baseRef,
-                    embedPageUrl = rawUrl,
+                    refererUrl = if (rawUrl.contains("hdplay4u", ignoreCase = true)) rawUrl else baseRef,
+                    embedPageUrl = targetEmbedUrl,
                     userAgent = AnimeStreamResolver.MOBILE_USER_AGENT,
                     sourceName = SOURCE_NAME,
                     headers = mapOf(
                         "User-Agent" to AnimeStreamResolver.MOBILE_USER_AGENT,
-                        "Referer" to baseRef
+                        "Referer" to if (rawUrl.contains("hdplay4u", ignoreCase = true)) rawUrl else baseRef
                     )
                 )
             }
@@ -1048,6 +1060,7 @@ class HDHub4uScraper(
                     u.contains("hubcdn") -> 96
                     u.contains("pixeldrain") -> 95
                     u.contains("fsl") -> 92
+                    u.contains("hdplay4u") -> 90
                     u.contains("hubdrive") -> 88
                     u.contains("playdrive") -> 85
                     u.contains("hdstream4u") -> 82
@@ -1065,6 +1078,7 @@ class HDHub4uScraper(
     private fun normalizeMovieServerLabel(rawLabel: String, url: String): String {
         val l = url.lowercase(Locale.US)
         val base = when {
+            l.contains("hdplay4u") -> "HDPlay4u"
             l.contains("playdrive") -> "PlayDrive"
             l.contains("hdstream4u") -> "HDStream4u"
             l.contains("hubcloud") -> "HubCloud"
