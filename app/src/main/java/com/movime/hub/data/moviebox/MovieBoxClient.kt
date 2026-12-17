@@ -35,7 +35,7 @@ class MovieBoxClient {
         )
 
         private val RETRY_STATUS_CODES = setOf(406, 407, 429, 500, 502, 503, 504)
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val JSON_MEDIA_TYPE = "application/json".toMediaType()
     }
 
     // Inherit Movime Hub's DoH/IPv4 DNS resolver while disabling redirects per Rust client.rs
@@ -231,7 +231,7 @@ class MovieBoxClient {
             val reqBuilder = Request.Builder().url(url)
             signedHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
             if (method.equals("POST", ignoreCase = true)) {
-                val reqBody = (body ?: "{}").toRequestBody(JSON_MEDIA_TYPE)
+                val reqBody = (body ?: "{}").toByteArray(Charsets.UTF_8).toRequestBody(JSON_MEDIA_TYPE)
                 reqBuilder.post(reqBody)
             } else {
                 reqBuilder.get()

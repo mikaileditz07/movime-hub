@@ -201,7 +201,8 @@ object MovieBoxCrypto {
     ): Map<String, String> {
         val ts = System.currentTimeMillis()
         val accept = "application/json"
-        val contentType = "application/json"
+        val hasBody = body != null || method.equals("POST", ignoreCase = true)
+        val contentType = if (hasBody) "application/json" else null
 
         val clientToken = generateXClientToken(ts)
         val signature = generateXTrSignature(method, accept, contentType, url, body, ts)
@@ -211,8 +212,9 @@ object MovieBoxCrypto {
         val headers = LinkedHashMap<String, String>(12)
         headers["User-Agent"] = userAgent
         headers["Accept"] = accept
-        headers["Content-Type"] = contentType
-        headers["Connection"] = "keep-alive"
+        if (contentType != null) {
+            headers["Content-Type"] = contentType
+        }
         headers["x-client-token"] = clientToken
         headers["x-tr-signature"] = signature
         headers["x-client-build"] = buildTag

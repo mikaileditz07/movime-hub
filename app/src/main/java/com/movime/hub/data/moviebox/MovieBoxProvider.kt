@@ -450,7 +450,11 @@ class MovieBoxProvider(
         }
 
         releases.sortWith(
-            compareByDescending<MovieBoxRelease> { it.resolutionNum() }
+            compareByDescending<MovieBoxRelease> { rel ->
+                val u = rel.directUrl().orEmpty().lowercase()
+                u.isNotEmpty() && !u.contains("/preview/")
+            }
+                .thenByDescending { it.resolutionNum() }
                 .thenByDescending { it.sizeBytes ?: 0L }
         )
         releases
