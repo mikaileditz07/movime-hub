@@ -343,9 +343,6 @@ class MovieBoxProvider(
             for ((k, v) in mirror.headers) {
                 headerMap[k] = v
             }
-            if (!headerMap.containsKey("Referer")) {
-                headerMap["Referer"] = STREAM_REFERER
-            }
             if (!headerMap.containsKey("User-Agent")) {
                 headerMap["User-Agent"] = client.userAgent
             }
@@ -355,7 +352,9 @@ class MovieBoxProvider(
             )
             val langTag = if (langList.isNotEmpty()) " (${langList.first()})" else ""
             val qualTag = rel.quality?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
-            val cleanLabel = "MovieBox$langTag$qualTag".trim()
+            val isPreviewClip = url.contains("/preview/", ignoreCase = true)
+            val previewSuffix = if (isPreviewClip) " [15m Preview]" else ""
+            val cleanLabel = "MovieBox$langTag$qualTag$previewSuffix".trim()
 
             AnimeStream(
                 label = cleanLabel,
@@ -449,15 +448,23 @@ class MovieBoxProvider(
             pushUniqueRelease(releases, seenUrls, rel)
         }
 
-        releases.sortWith(
-            compareByDescending<MovieBoxRelease> { rel ->
+        val hasFullRelease = releases.any { rel ->
+            val u = rel.directUrl().orEmpty().lowercase()
+            u.isNotEmpty() && !u.contains("/preview/")
+        }
+        val filteredReleases = if (hasFullRelease) {
+            releases.filter { rel ->
                 val u = rel.directUrl().orEmpty().lowercase()
                 u.isNotEmpty() && !u.contains("/preview/")
             }
-                .thenByDescending { it.resolutionNum() }
+        } else {
+            releases
+        }
+
+        return@coroutineScope filteredReleases.sortedWith(
+            compareByDescending<MovieBoxRelease> { it.resolutionNum() }
                 .thenByDescending { it.sizeBytes ?: 0L }
         )
-        releases
     }
 
     private fun hasCookieHeader(release: MovieBoxRelease): Boolean {
