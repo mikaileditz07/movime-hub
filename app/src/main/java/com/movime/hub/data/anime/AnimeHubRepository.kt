@@ -2498,15 +2498,14 @@ class AnimeHubRepository(
         val url = entry.item.url
         val src = entry.item.sourceName
         if (MovieBoxProvider.isMovieBoxUrl(url) ||
-            HDHub4uScraper.isHDHubUrl(url) ||
+            hdHub4uScraper.matchesUrl(url) ||
             FourKHdHubScraper.is4kHdHubUrl(url) ||
             src.equals(MovieBoxProvider.SOURCE_NAME, ignoreCase = true) ||
             src.equals(HDHub4uScraper.SOURCE_NAME, ignoreCase = true) ||
             src.equals(FourKHdHubScraper.SOURCE_NAME, ignoreCase = true)
         ) return true
         return (entry.meta?.anilistId ?: 0) <= 0 &&
-            (entry.item.type.equals("MOVIE", ignoreCase = true) ||
-                entry.item.type.equals("SERIES", ignoreCase = true)) &&
+            (entry.item.isMovieHint || entry.item.isSeriesHint) &&
             !animeSaltScraper.matchesUrl(url) &&
             !rareAnimesScraper.matchesUrl(url) &&
             !unifiedMerger.isWatchAnimeWorldUrl(url) &&
@@ -2652,13 +2651,13 @@ class AnimeHubRepository(
                     val catItem = AnimeCatalogItem(
                         id = rawItem.id,
                         rawTitle = rawItem.title,
-                        cleanTitle = com.movime.hub.model.cleanAnimeTitle(rawItem.title).ifBlank { rawItem.title },
                         url = rawItem.url,
-                        posterUrl = rawItem.imageUrl,
-                        backdropUrl = rawItem.imageUrl,
-                        type = if (wantMovie) "MOVIE" else "SERIES",
-                        year = rawItem.year,
+                        sitePoster = rawItem.imageUrl,
+                        overridePoster = rawItem.imageUrl,
+                        overrideBackdrop = rawItem.imageUrl,
                         availableLanguages = rawItem.availableLanguages,
+                        isMovieHint = wantMovie,
+                        isSeriesHint = !wantMovie,
                         sourceName = when {
                             MovieBoxProvider.isMovieBoxUrl(rawItem.url) -> MovieBoxProvider.SOURCE_NAME
                             FourKHdHubScraper.is4kHdHubUrl(rawItem.url) -> FourKHdHubScraper.SOURCE_NAME
