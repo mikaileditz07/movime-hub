@@ -392,7 +392,8 @@
             <button type="button" class="btn btn-sm" onclick="resetDraftFraming()">Reset Crop</button>
           </div>
           <div style="position:relative; width:100%; aspect-ratio:16/9; border-radius:10px; overflow:hidden; background:#09090d; border:1px solid rgba(255,255,255,0.1);">
-            <img id="draftPreviewBackdrop" referrerpolicy="no-referrer" style="width:100%; height:100%; object-fit:cover; display:block;" alt="" />
+            <img id="draftPreviewAmbient" referrerpolicy="no-referrer" style="position:absolute; inset:0; width:100%; height:100%; object-fit:cover; filter:blur(16px); opacity:0.35; transform:scale(1.15); display:none;" alt="" />
+            <img id="draftPreviewBackdrop" referrerpolicy="no-referrer" style="position:relative; width:100%; height:100%; object-fit:cover; display:block;" alt="" />
             <div style="position:absolute; inset:0; background:linear-gradient(to top, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.18) 55%, transparent 100%); pointer-events:none;"></div>
             <div style="position:absolute; left:10px; right:10px; bottom:8px; display:flex; align-items:flex-end; gap:8px; pointer-events:none;">
               <img id="draftPreviewPoster" referrerpolicy="no-referrer" style="width:36px; height:54px; object-fit:cover; border-radius:6px; border:1px solid rgba(255,255,255,0.28); background:#09090d;" alt="" />
@@ -954,10 +955,23 @@
       }
       box.style.display = "flex";
       const bd = document.getElementById("draftPreviewBackdrop");
-      bd.src = b || p;
+      const amb = document.getElementById("draftPreviewAmbient");
+      const imgUrl = b || p;
+      bd.src = imgUrl;
       bd.style.objectPosition = `${fx}% ${fy}%`;
       bd.style.transformOrigin = `${fx}% ${fy}%`;
-      bd.style.transform = `scale(${zm})`;
+      if (zm < 0.99) {
+        if (amb) {
+          amb.src = imgUrl;
+          amb.style.display = "block";
+        }
+        bd.style.objectFit = "contain";
+        bd.style.transform = `scale(${(0.65 + zm * 0.35).toFixed(3)})`;
+      } else {
+        if (amb) amb.style.display = "none";
+        bd.style.objectFit = "cover";
+        bd.style.transform = `scale(${zm})`;
+      }
       document.getElementById("draftPreviewPoster").src = p || b;
       document.getElementById("draftPreviewTitle").textContent = title;
     }
