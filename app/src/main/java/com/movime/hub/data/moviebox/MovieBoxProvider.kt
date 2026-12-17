@@ -296,19 +296,26 @@ class MovieBoxProvider(
         val se = parts.getOrNull(1)?.toIntOrNull() ?: 0
         val ep = parts.getOrNull(2)?.toIntOrNull() ?: 0
 
-        // Fetch primary subject streams, plus top 2 dubbed subjectIds if known (Hindi/English first)
-        val cachedDubs = dubsCache[primarySubjectId].orEmpty()
+        // Fetch primary subject streams, plus dubbed subjectIds (populating dubsCache if not yet fetched)
+        val cachedDubs = dubsCache[primarySubjectId].orEmpty().ifEmpty {
+            runCatching {
+                fetchAnimeSaltDetails(buildSubjectUrl(primarySubjectId))
+            }.getOrNull()
+            dubsCache[primarySubjectId].orEmpty()
+        }
         val extraDubTargets = cachedDubs
             .filter { it.subjectId.isNotBlank() && it.subjectId != primarySubjectId }
             .sortedByDescending { dub ->
                 when {
-                    dub.language.contains("hindi", ignoreCase = true) -> 3
-                    dub.language.contains("english", ignoreCase = true) -> 2
-                    dub.language.contains("bengali", ignoreCase = true) -> 1
+                    dub.language.contains("hindi", ignoreCase = true) -> 4
+                    dub.language.contains("english", ignoreCase = true) -> 3
+                    dub.language.contains("bengali", ignoreCase = true) -> 2
+                    dub.language.contains("tamil", ignoreCase = true) ||
+                        dub.language.contains("telugu", ignoreCase = true) -> 1
                     else -> 0
                 }
             }
-            .take(2)
+            .take(5)
 
         val primaryDeferred = async(Dispatchers.IO) {
             withTimeoutOrNull(14_000L) {
