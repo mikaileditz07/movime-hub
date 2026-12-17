@@ -40,9 +40,12 @@ import androidx.compose.foundation.clickable
 import com.movime.hub.ui.theme.GlassChipFill
 import com.movime.hub.ui.theme.emeraldGlassSurface
 import com.movime.hub.ui.theme.liquidGlassTouchFeedback
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -866,6 +869,7 @@ private fun LumiNativeProVideoPlayer(
     var showControls by remember { mutableStateOf(true) }
     var isScreenLocked by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var isHold2xActive by remember { mutableStateOf(false) }
     var resizeMode by remember {
         mutableIntStateOf(
             when (appSettings.defaultScreenFit) {
@@ -1315,6 +1319,32 @@ private fun LumiNativeProVideoPlayer(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .pointerInput(isScreenLocked, showSpeedDialog, showQualityDialog, showAudioSubDialog) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (isScreenLocked || showSpeedDialog || showQualityDialog || showAudioSubDialog) {
+                        return@awaitEachGesture
+                    }
+                    if (down.position.x < size.width * 0.5f) {
+                        return@awaitEachGesture
+                    }
+                    val releasedEarly = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        waitForUpOrCancellation()
+                    }
+                    if (releasedEarly == null) {
+                        isHold2xActive = true
+                        exoPlayer.playbackParameters = PlaybackParameters(2.0f)
+                        try {
+                            do {
+                                val event = awaitPointerEvent()
+                            } while (event.changes.any { it.pressed })
+                        } finally {
+                            isHold2xActive = false
+                            exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+                        }
+                    }
+                }
+            }
             .pointerInput(isFullscreen, isScreenLocked, showSpeedDialog, showQualityDialog, showAudioSubDialog) {
                 detectTapGestures(
                     onTap = {
@@ -1440,6 +1470,30 @@ private fun LumiNativeProVideoPlayer(
                     .size(42.dp)
                     .align(Alignment.Center)
             )
+        }
+
+        // Top-Center Floating 2x Hold Speed Pill
+        AnimatedVisibility(
+            visible = isHold2xActive,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 24.dp)
+        ) {
+            Surface(
+                color = Color(0xD91A1D24),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+            ) {
+                Text(
+                    text = "2x Speed >>",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                )
+            }
         }
 
         // Top-Center Floating Volume / Brightness Pill Indicator (Fullscreen Swipe Feedback)

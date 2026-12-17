@@ -1176,27 +1176,46 @@ class AnimeHubViewModel(
         val cleaned = realTracks.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         if (cleaned.isEmpty()) return
         _detailState.update { st ->
-            val currentStreamLangs = st.activeStream?.langs?.filter { it.isNotBlank() }.orEmpty()
-            val allStreamLangs = st.streams.flatMap { it.langs }.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            val currentStreamLangs = st.activeStream?.let { act ->
+                (act.langs + act.qualityVariants.map { it.language })
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+                    .distinctBy { it.lowercase() }
+            }.orEmpty()
+            val allStreamLangs = st.streams.flatMap { s ->
+                s.langs + s.qualityVariants.map { it.language }
+            }
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+                .distinctBy { it.lowercase() }
 
-            // If ExoPlayer only sees 1 embedded track on the active stream, but we have multiple separate language streams
-            // (e.g. HiAnime English Dub + Japanese Sub, or RareToons separate language streams),
-            // preserve allStreamLangs so the Audio pill lets the user switch between English and Japanese!
-            val effectiveTracks = if (cleaned.size <= 1 && currentStreamLangs.size <= 1 && allStreamLangs.size > 1) {
-                allStreamLangs
-            } else {
-                val isGenericSingleTrack = cleaned.size == 1 &&
-                    (cleaned.first().startsWith("Audio Track", ignoreCase = true) ||
-                        cleaned.first().equals("Default", ignoreCase = true))
-                if (isGenericSingleTrack) {
-                    currentStreamLangs.take(1)
-                } else {
-                    cleaned
+            val nonGenericDetected = cleaned.filter {
+                !it.startsWith("Audio Track", ignoreCase = true) &&
+                    !it.equals("Default", ignoreCase = true) &&
+                    !it.equals("Unknown", ignoreCase = true)
+            }
+
+            // Always show ALL available languages across ALL servers for this movie/anime,
+            // merging any real embedded ExoPlayer audio tracks that aren't already listed.
+            val effectiveTracks = if (allStreamLangs.isNotEmpty()) {
+                val merged = LinkedHashMap<String, String>()
+                allStreamLangs.forEach { lang ->
+                    merged.putIfAbsent(lang.lowercase(), lang)
                 }
+                if (nonGenericDetected.size > 1) {
+                    nonGenericDetected.forEach { lang ->
+                        merged.putIfAbsent(lang.lowercase(), lang)
+                    }
+                }
+                merged.values.toList()
+            } else if (nonGenericDetected.isNotEmpty()) {
+                nonGenericDetected
+            } else {
+                currentStreamLangs.ifEmpty { cleaned }
             }
 
             val desiredLang = st.userPreferredAudioLanguage.ifBlank { st.selectedAudioTrack }
-            val selected = if (cleaned.size <= 1 && currentStreamLangs.size == 1) {
+            val selected = if (cleaned.size <= 1 && currentStreamLangs.size == 1 && desiredLang.isBlank()) {
                 currentStreamLangs.first()
             } else {
                 val userChosenMatch = effectiveTracks.firstOrNull {
@@ -1208,6 +1227,7 @@ class AnimeHubViewModel(
                 }
                 userChosenMatch
                     ?: effectiveTracks.firstOrNull { it.equals(activeTrack, ignoreCase = true) }
+                    ?: currentStreamLangs.firstOrNull()
                     ?: effectiveTracks.firstOrNull().orEmpty()
             }
 
@@ -1228,13 +1248,17 @@ class AnimeHubViewModel(
             val resumeMs = (currentPositionOverrideMs ?: maxOf(latestPlaybackPositionMs, st.currentPlaybackPositionMs))
                 .coerceAtLeast(st.savedPlaybackPositionMs)
             val nextStream = st.streams[index]
-            val nextStreamLangs = nextStream.langs.filter { it.isNotBlank() }.distinct()
-            val allStreamLangs = st.streams.flatMap { it.langs }.map { it.trim() }.filter { it.isNotBlank() }.distinct()
-            val nextAudioTracks = if (nextStreamLangs.size > 1) {
-                nextStreamLangs
-            } else {
-                allStreamLangs.ifEmpty { nextStreamLangs }
+            val nextStreamLangs = (nextStream.langs + nextStream.qualityVariants.map { it.language })
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+                .distinctBy { it.lowercase() }
+            val allStreamLangs = st.streams.flatMap { s ->
+                s.langs + s.qualityVariants.map { it.language }
             }
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+                .distinctBy { it.lowercase() }
+            val nextAudioTracks = allStreamLangs.ifEmpty { nextStreamLangs }
             val stickyLang = st.userPreferredAudioLanguage.trim()
             val chosenTrack = if (nextStreamLangs.size == 1) {
                 nextStreamLangs.first()
@@ -1334,10 +1358,14 @@ class AnimeHubViewModel(
                 it.equals(lang, ignoreCase = true) ||
                     it.contains(lang, ignoreCase = true) ||
                     lang.contains(it, ignoreCase = true)
+            } == true || currentStream?.qualityVariants?.any {
+                it.language.equals(lang, ignoreCase = true) ||
+                    it.language.contains(lang, ignoreCase = true) ||
+                    lang.contains(it.language, ignoreCase = true)
             } == true
 
             // If playing a multi-audio HLS stream (Ravok / Zephyrix) or the current stream already carries this language,
-            // keep the current stream active so ExoPlayer switches instantaneously via TrackSelectionOverride!
+            // keep the current stream active so ExoPlayer / variant switches instantaneously!
             if (isNativePlayerActive && (currentHasMultipleEmbeddedLangs || currentMatchesLang)) {
                 return@update st.copy(
                     selectedAudioTrack = lang,
@@ -1346,8 +1374,7 @@ class AnimeHubViewModel(
                 )
             }
 
-            // Otherwise, switch to the stream dedicated to the selected language (e.g. switching between
-            // HiAnime English Dub and Japanese Sub or RareToons)
+            // Otherwise, switch to the server that carries the selected language
             val resumeMs = (currentPositionOverrideMs ?: maxOf(latestPlaybackPositionMs, st.currentPlaybackPositionMs))
                 .coerceAtLeast(st.savedPlaybackPositionMs)
             val matchingIndex = st.streams.indexOfFirst { stream ->
@@ -1355,6 +1382,10 @@ class AnimeHubViewModel(
                     it.equals(lang, ignoreCase = true) ||
                         it.contains(lang, ignoreCase = true) ||
                         lang.contains(it, ignoreCase = true)
+                } || stream.qualityVariants.any {
+                    it.language.equals(lang, ignoreCase = true) ||
+                        it.language.contains(lang, ignoreCase = true) ||
+                        lang.contains(it.language, ignoreCase = true)
                 } || stream.label.contains(lang, ignoreCase = true)
             }
             val nextStreamIdx = if (matchingIndex >= 0) matchingIndex else st.activeStreamIndex
