@@ -1257,11 +1257,15 @@ class AnimeHubRepository(
         val movieItems = movieSearchDeferred.await()
 
         val combinedItems = buildList {
-            val maxSize = maxOf(animeItems.size, movieItems.size)
-            for (i in 0 until maxSize) {
-                if (i < animeItems.size) add(animeItems[i] to false)
-                if (i < movieItems.size) add(movieItems[i] to true)
+            val scoredAnime = animeItems.map { item ->
+                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title)
+                Triple(item, false, s)
             }
+            val scoredMovies = movieItems.map { item ->
+                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title)
+                Triple(item, true, s)
+            }
+            addAll((scoredMovies + scoredAnime).sortedByDescending { it.third }.map { it.first to it.second })
         }
 
         // Step 2: Build cards immediately using scraper sitePoster first, falling back to verified AniList poster
@@ -1527,13 +1531,13 @@ class AnimeHubRepository(
 
         // Direct HDHub4u Movie / Web-Series episode resolution
         if (HDHub4uScraper.isHDHubEpisodeUrl(primaryEpUrl) || hdHub4uScraper.matchesUrl(primaryEpUrl)) {
-            val hdBundle = withTimeoutOrNull(12000L) {
+            val hdBundle = withTimeoutOrNull(14000L) {
                 hdHub4uScraper.fetchEpisodeMedia(primaryEpUrl)
             } ?: EpisodeMediaBundle(emptyList(), emptyList())
             val hdStreams = if (hdBundle.servers.isNotEmpty()) {
                 hdBundle.servers.take(6).map { srv ->
                     async {
-                        withTimeoutOrNull(14000L) {
+                        withTimeoutOrNull(15000L) {
                             AnimeStreamResolver.resolveServerToAnimeStream(
                                 server = srv,
                                 rareBaseUrl = baseUrl,
@@ -1544,7 +1548,33 @@ class AnimeHubRepository(
                             )
                         }
                     }
-                }.awaitAll().filterNotNull()
+                }.awaitAll().filterNotNull().ifEmpty {
+                    hdBundle.servers
+                        .filter {
+                            val l = it.embedUrl.lowercase(Locale.US)
+                            l.contains("playdrive") || l.contains("hdstream4u") ||
+                                l.contains("advtpe") || l.contains("streamtape")
+                        }
+                        .take(3)
+                        .map { srv ->
+                            val ref = "${hdHub4uBaseUrl.trimEnd('/')}/"
+                            AnimeStream(
+                                label = srv.name.ifBlank { "PlayDrive" },
+                                kind = AnimeStreamKind.EMBED,
+                                type = com.movime.hub.model.AnimeStreamType.IFRAME,
+                                url = srv.embedUrl,
+                                embedPageUrl = srv.embedUrl,
+                                refererUrl = ref,
+                                userAgent = AnimeStreamResolver.MOBILE_USER_AGENT,
+                                langs = listOf("Hindi", "English"),
+                                sourceName = HDHub4uScraper.SOURCE_NAME,
+                                headers = mapOf(
+                                    "User-Agent" to AnimeStreamResolver.MOBILE_USER_AGENT,
+                                    "Referer" to ref
+                                )
+                            )
+                        }
+                }
             } else emptyList()
             return@coroutineScope finalizeResolvedStreams(hdStreams)
         }
@@ -1826,6 +1856,10 @@ class AnimeHubRepository(
                 combined.contains(" dub") ||
                 stream.langs.any { it.contains("english", ignoreCase = true) }
             return if (isDub) "HiAnime (English Dub)" else "HiAnime (Japanese Sub)"
+        }
+
+        if (stream.sourceName.equals(HDHub4uScraper.SOURCE_NAME, ignoreCase = true)) {
+            return stream.label.trim().ifBlank { "HDHub4u Stream" }
         }
 
         val cleanLangs = stream.langs

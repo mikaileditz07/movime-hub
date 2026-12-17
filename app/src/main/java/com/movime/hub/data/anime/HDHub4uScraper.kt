@@ -1,6 +1,7 @@
 package com.movime.hub.data.anime
 
 import android.net.Uri
+import android.util.Base64
 import com.movime.hub.model.AnimeStream
 import com.movime.hub.model.AnimeStreamKind
 import com.movime.hub.model.AnimeStreamType
@@ -11,10 +12,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Request
+import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 
@@ -24,10 +27,15 @@ class HDHub4uScraper(
     companion object {
         const val SOURCE_NAME = "HDHub4u"
         const val FALLBACK_BASE_URL = "https://new18.hdhub4u.cl"
+        private const val FALLBACK_PINGORA_SEARCH_URL =
+            "https://search.pingora.fyi/collections/post/documents/search"
         private const val HDHUB_EP_PREFIX = "hdhubep://"
 
+        @Volatile
+        private var cachedPingoraSearchUrl: String = FALLBACK_PINGORA_SEARCH_URL
+
         private val SERIES_HINT_REGEX = Regex(
-            """\b(season\s*\d+|s\d{1,2}|episodes?|ep\s*\d+|complete\s*series|web[\s\-]*series)\b""",
+            """\b(season\s*\d+|s\d{1,2}|episodes?|ep\s*\d+|complete\s*series|web[\s\-]*series|tv[\s\-]*shows?)\b""",
             RegexOption.IGNORE_CASE
         )
         private val SEASON_HEADING_REGEX = Regex("""\b(?:season|s)\s*0*(\d{1,2})\b""", RegexOption.IGNORE_CASE)
@@ -56,6 +64,11 @@ class HDHub4uScraper(
 
         fun isSupportedMovieHost(url: String): Boolean {
             val l = url.lowercase(Locale.US)
+            if (l.contains("4khdhub.") && !l.contains("/file/") && !l.contains("/drive/")) return false
+            if (l.contains("catimages.") || l.contains("snvhost.") || l.contains("hdhub4u.ec") ||
+                l.contains("hdhub4u.eat") || l.contains("hdhub4u.hot") || l.contains("hdhub4u.ms")
+            ) return false
+            if (l.trimEnd('/').endsWith("hdplay4u.tv") || l.trimEnd('/').endsWith("hubdrive.blog")) return false
             return l.contains("playdrive") ||
                 l.contains("hubcloud") ||
                 l.contains("pixeldrain") ||
@@ -66,6 +79,12 @@ class HDHub4uScraper(
                 l.contains("hdstream4u") ||
                 l.contains("hubcdn") ||
                 l.contains("gamerxyt") ||
+                l.contains("greenmotors") ||
+                l.contains("advtpe") ||
+                l.contains("streamtape") ||
+                l.contains("hbplay.pages.dev") ||
+                l.contains("r2.cloudflarestorage.com") ||
+                l.contains("r2.dev/") ||
                 AnimeStreamResolver.isDirectVideoStreamUrl(l)
         }
 
@@ -80,11 +99,31 @@ class HDHub4uScraper(
                 listOf("Hindi", "English")
             }
 
-            // 1. Direct .mkv / .mp4 / .m3u8 / pixeldrain api link
+            // 0. Fast-path: PlayDrive embeds use encrypted window.__PA_PLAY__ + hls.js,
+            // so hand off immediately (0ms) to LumiSnifferWebPlayer to sniff .m3u8 cleanly.
+            if (rawUrl.contains("playdrive", ignoreCase = true)) {
+                return@withContext AnimeStream(
+                    label = server.name.ifBlank { "PlayDrive" },
+                    langs = explicitLangs,
+                    url = rawUrl,
+                    type = AnimeStreamType.IFRAME,
+                    kind = AnimeStreamKind.EMBED,
+                    refererUrl = baseRef,
+                    embedPageUrl = rawUrl,
+                    userAgent = AnimeStreamResolver.MOBILE_USER_AGENT,
+                    sourceName = SOURCE_NAME,
+                    headers = mapOf(
+                        "User-Agent" to AnimeStreamResolver.MOBILE_USER_AGENT,
+                        "Referer" to baseRef
+                    )
+                )
+            }
+
+            // 1. Direct .mkv / .mp4 / .m3u8 / pixeldrain / hbplay
             directVideoStreamIfReady(rawUrl, server.name, explicitLangs, baseRef)?.let { return@withContext it }
 
-            // 2. Unwrap redirector/shortener hops (gadgetsweb / hblinks / hdstream4u -> hubdrive/hubcloud/playdrive/pixeldrain)
-            val unwrappedUrls = unwrapRedirectorPage(rawUrl, baseRef)
+            // 2. Unwrap redirector/shortener hops (greenmotors / gadgetsweb / hblinks -> hubdrive / hubcloud / hubcdn)
+            val unwrappedUrls = unwrapRedirectorChain(rawUrl, baseRef)
             val candidateQueue = (unwrappedUrls + rawUrl).distinct()
 
             for (candidate in candidateQueue) {
@@ -112,12 +151,38 @@ class HDHub4uScraper(
                         }
                     }
 
+                    lower.contains("hubcdn.") -> {
+                        resolveHubCdnToDirect(candidate, baseRef)?.let { (directUrl, ref) ->
+                            val isHls = directUrl.contains(".m3u8", true)
+                            return@withContext AnimeStream(
+                                label = "HubCDN",
+                                langs = explicitLangs,
+                                url = directUrl,
+                                type = AnimeStreamType.VIDEO,
+                                kind = if (isHls) AnimeStreamKind.HLS else AnimeStreamKind.VIDEO,
+                                refererUrl = ref,
+                                embedPageUrl = candidate,
+                                userAgent = AnimeStreamResolver.MOBILE_USER_AGENT,
+                                sourceName = SOURCE_NAME,
+                                headers = mapOf(
+                                    "User-Agent" to AnimeStreamResolver.MOBILE_USER_AGENT,
+                                    "Accept" to "*/*"
+                                )
+                            )
+                        }
+                    }
+
                     lower.contains("hubdrive") -> {
                         val hdResolved = resolveHubDriveToStream(candidate, baseRef)
                         if (hdResolved != null) {
                             val isHls = hdResolved.first.contains(".m3u8", true)
+                            val label = when {
+                                hdResolved.first.contains("pixeldrain", true) -> "Pixeldrain"
+                                hdResolved.first.contains("r2.cloudflarestorage.com", true) -> "FSL Cloud"
+                                else -> "HubDrive"
+                            }
                             return@withContext AnimeStream(
-                                label = if (hdResolved.first.contains("pixeldrain", true)) "Pixeldrain" else "HubDrive",
+                                label = label,
                                 langs = explicitLangs,
                                 url = hdResolved.first,
                                 type = AnimeStreamType.VIDEO,
@@ -128,20 +193,19 @@ class HDHub4uScraper(
                                 sourceName = SOURCE_NAME,
                                 headers = mapOf(
                                     "User-Agent" to AnimeStreamResolver.MOBILE_USER_AGENT,
-                                    "Referer" to hdResolved.second,
                                     "Accept" to "*/*"
                                 )
                             )
                         }
                     }
 
-                    lower.contains("hubcloud") || lower.contains("gamerxyt") || lower.contains("hubcdn") -> {
+                    lower.contains("hubcloud") || lower.contains("gamerxyt") -> {
                         val hcResolved = resolveHubCloudToDirect(candidate, baseRef)
                         if (hcResolved != null) {
                             val isHls = hcResolved.first.contains(".m3u8", true)
                             val label = when {
-                                hcResolved.first.contains("fsl", true) -> "FSL"
                                 hcResolved.first.contains("pixeldrain", true) -> "Pixeldrain"
+                                hcResolved.first.contains("r2.", true) || hcResolved.first.contains("fsl", true) -> "FSL Cloud"
                                 else -> "HubCloud"
                             }
                             return@withContext AnimeStream(
@@ -156,7 +220,6 @@ class HDHub4uScraper(
                                 sourceName = SOURCE_NAME,
                                 headers = mapOf(
                                     "User-Agent" to AnimeStreamResolver.MOBILE_USER_AGENT,
-                                    "Referer" to hcResolved.second,
                                     "Accept" to "*/*"
                                 )
                             )
@@ -184,11 +247,13 @@ class HDHub4uScraper(
                         }
                     }
 
-                    lower.contains("playdrive") -> {
-                        val extracted = AnimeStreamResolver.extractDirectStreamFromEmbedHtml(candidate, baseRef)
+                    lower.contains("hdstream4u") -> {
+                        val extracted = withTimeoutOrNull(4500L) {
+                            AnimeStreamResolver.extractDirectStreamFromEmbedHtml(candidate, baseRef)
+                        }
                         if (extracted != null) {
                             return@withContext AnimeStream(
-                                label = "PlayDrive",
+                                label = "HDStream4u",
                                 langs = explicitLangs,
                                 url = extracted.url,
                                 type = AnimeStreamType.VIDEO,
@@ -201,7 +266,25 @@ class HDHub4uScraper(
                             )
                         }
                         return@withContext AnimeStream(
-                            label = "PlayDrive",
+                            label = "HDStream4u",
+                            langs = explicitLangs,
+                            url = candidate,
+                            type = AnimeStreamType.IFRAME,
+                            kind = AnimeStreamKind.EMBED,
+                            refererUrl = baseRef,
+                            embedPageUrl = candidate,
+                            userAgent = AnimeStreamResolver.MOBILE_USER_AGENT,
+                            sourceName = SOURCE_NAME,
+                            headers = mapOf(
+                                "User-Agent" to AnimeStreamResolver.MOBILE_USER_AGENT,
+                                "Referer" to baseRef
+                            )
+                        )
+                    }
+
+                    lower.contains("playdrive") || lower.contains("advtpe") || lower.contains("streamtape") -> {
+                        return@withContext AnimeStream(
+                            label = if (lower.contains("playdrive")) "PlayDrive" else "StreamPlayer",
                             langs = explicitLangs,
                             url = candidate,
                             type = AnimeStreamType.IFRAME,
@@ -219,10 +302,10 @@ class HDHub4uScraper(
                 }
             }
 
-            // Fallback: if any candidate looks like an embed/player, let LumiSnifferWebPlayer sniff it cleanly
             val embedFallback = candidateQueue.firstOrNull { u ->
                 val l = u.lowercase(Locale.US)
-                l.contains("playdrive") || l.contains("/embed") || l.contains("/e/") || l.contains("player")
+                l.contains("playdrive") || l.contains("hdstream4u") || l.contains("advtpe") ||
+                    l.contains("streamtape") || l.contains("/embed") || l.contains("/e/")
             } ?: return@withContext null
 
             AnimeStream(
@@ -249,16 +332,27 @@ class HDHub4uScraper(
             referer: String
         ): AnimeStream? {
             val l = url.lowercase(Locale.US)
+            if (l.contains("hbplay.pages.dev") && l.contains("u=")) {
+                val decoded = runCatching {
+                    val b64 = Uri.parse(url).getQueryParameter("u").orEmpty()
+                    decodeBase64Safe(b64)
+                }.getOrDefault("")
+                if (isSafeHttpUrl(decoded)) {
+                    return directVideoStreamIfReady(decoded, "FSL Cloud", langs, referer)
+                }
+            }
             if (l.contains("pixeldrain") && PIXELDRAIN_ID_REGEX.containsMatchIn(l)) {
-                val id = PIXELDRAIN_ID_REGEX.find(url)?.groupValues?.getOrNull(1).orEmpty()
+                val m = PIXELDRAIN_ID_REGEX.find(url)
+                val id = m?.groupValues?.getOrNull(1).orEmpty()
+                val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("pixeldrain.com")
                 if (id.isNotBlank()) {
                     return AnimeStream(
                         label = "Pixeldrain",
                         langs = langs,
-                        url = "https://pixeldrain.com/api/file/$id?download",
+                        url = "https://$host/api/file/$id?download",
                         type = AnimeStreamType.VIDEO,
                         kind = AnimeStreamKind.VIDEO,
-                        refererUrl = "https://pixeldrain.com/",
+                        refererUrl = "https://$host/",
                         embedPageUrl = url,
                         userAgent = AnimeStreamResolver.MOBILE_USER_AGENT,
                         sourceName = SOURCE_NAME,
@@ -269,10 +363,11 @@ class HDHub4uScraper(
             if (!AnimeStreamResolver.isDirectVideoStreamUrl(url)) return null
             val isHls = l.contains(".m3u8") || l.contains("/hls/") || l.contains("master.txt")
             val label = when {
-                serverName.isNotBlank() -> serverName
-                l.contains("fsl") -> "FSL"
+                l.contains("r2.cloudflarestorage.com") || l.contains("fsl") -> "FSL Cloud"
+                l.contains("r2.dev") -> "HubCDN"
                 l.contains("pixeldrain") -> "Pixeldrain"
                 l.contains("hubcloud") -> "HubCloud"
+                serverName.isNotBlank() -> serverName
                 else -> "Direct Stream"
             }
             return AnimeStream(
@@ -281,7 +376,7 @@ class HDHub4uScraper(
                 url = url,
                 type = AnimeStreamType.VIDEO,
                 kind = if (isHls) AnimeStreamKind.HLS else AnimeStreamKind.VIDEO,
-                refererUrl = referer,
+                refererUrl = "",
                 embedPageUrl = url,
                 userAgent = AnimeStreamResolver.MOBILE_USER_AGENT,
                 sourceName = SOURCE_NAME,
@@ -294,34 +389,145 @@ class HDHub4uScraper(
 
         private fun resolvePixeldrainDirectUrl(url: String): String? {
             val id = PIXELDRAIN_ID_REGEX.find(url)?.groupValues?.getOrNull(1).orEmpty()
-            return if (id.isNotBlank()) "https://pixeldrain.com/api/file/$id?download" else null
+            val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("pixeldrain.com")
+                .ifBlank { "pixeldrain.com" }
+            return if (id.isNotBlank()) "https://$host/api/file/$id?download" else null
         }
 
-        private fun unwrapRedirectorPage(url: String, referer: String): List<String> {
-            val l = url.lowercase(Locale.US)
-            val isRedirector = l.contains("gadgetsweb") || l.contains("hblinks") || l.contains("hdstream4u") || l.contains("hdhub4u")
-            if (!isRedirector) return emptyList()
+        private fun decodeBase64Safe(raw: String): String {
+            if (raw.isBlank()) return ""
+            var clean = raw.trim().replace('-', '+').replace('_', '/')
+            val pad = (4 - (clean.length % 4)) % 4
+            if (pad > 0) clean += "=".repeat(pad)
+            return runCatching {
+                String(Base64.decode(clean, Base64.DEFAULT), Charsets.UTF_8)
+            }.getOrDefault("")
+        }
+
+        private fun applyRot13(input: String): String {
+            val sb = StringBuilder(input.length)
+            for (ch in input) {
+                when (ch) {
+                    in 'A'..'Z' -> sb.append(('A'.code + ((ch.code - 'A'.code + 13) % 26)).toChar())
+                    in 'a'..'z' -> sb.append(('a'.code + ((ch.code - 'a'.code + 13) % 26)).toChar())
+                    else -> sb.append(ch)
+                }
+            }
+            return sb.toString()
+        }
+
+        /**
+         * Decodes `greenmotors.club/?id=...` instant JS obfuscation:
+         * `s('o', '<b64>')` -> Base64 -> Base64 -> ROT13 -> Base64 -> JSON `.o` -> Base64 -> `https://hblinks.lol/archives/...`
+         */
+        private fun decodeGreenmotorsRedirect(html: String): String? {
+            val b64Match = Regex("""s\(\s*['"]o['"]\s*,\s*['"]([A-Za-z0-9+/=_-]{20,})['"]""").find(html)
+                ?: return null
+            val step1 = decodeBase64Safe(b64Match.groupValues[1])
+            val step2 = decodeBase64Safe(step1)
+            val rot = applyRot13(step2.ifBlank { step1 })
+            val jsonText = decodeBase64Safe(rot)
+            if (jsonText.trimStart().startsWith("{")) {
+                val obj = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+                val innerO = obj.optString("o", "").trim()
+                val decodedUrl = decodeBase64Safe(innerO).ifBlank { innerO }
+                if (isSafeHttpUrl(decodedUrl)) return decodedUrl
+                val fallbackL = obj.optString("l", "").trim()
+                if (isSafeHttpUrl(fallbackL)) return fallbackL
+            }
+            return null
+        }
+
+        private fun unwrapRedirectorChain(startUrl: String, initialReferer: String): List<String> {
+            val collected = mutableListOf<String>()
+            var queue = listOf(startUrl to initialReferer)
+            val visited = HashSet<String>()
+
+            repeat(2) {
+                val nextQueue = mutableListOf<Pair<String, String>>()
+                for ((url, ref) in queue) {
+                    if (!visited.add(url)) continue
+                    val l = url.lowercase(Locale.US)
+                    val isRedirector = l.contains("greenmotors") || l.contains("gadgetsweb") ||
+                        l.contains("hblinks") || l.contains("hdhub4u")
+                    if (!isRedirector) {
+                        collected.add(url)
+                        continue
+                    }
+
+                    val (finalUrl, html) = AnimeStreamResolver.fetchHtmlIpv4(url, ref)
+                    if (l.contains("greenmotors") && html.isNotBlank()) {
+                        val decodedTarget = decodeGreenmotorsRedirect(html)
+                        if (!decodedTarget.isNullOrBlank()) {
+                            nextQueue.add(decodedTarget to url)
+                            continue
+                        }
+                    }
+                    if (finalUrl.isNotBlank() && finalUrl != url && isSupportedMovieHost(finalUrl)) {
+                        nextQueue.add(finalUrl to url)
+                    }
+                    if (html.isNotBlank()) {
+                        val doc = Jsoup.parse(html, finalUrl.ifBlank { url })
+                        doc.select("a[href], iframe[src]").forEach { el ->
+                            val href = el.absUrl("href").ifBlank { el.absUrl("src") }.trim()
+                            if (isSafeHttpUrl(href) && isSupportedMovieHost(href)) {
+                                if (href.contains("hblinks", true) || href.contains("gadgetsweb", true)) {
+                                    nextQueue.add(href to (finalUrl.ifBlank { url }))
+                                } else {
+                                    collected.add(href)
+                                }
+                            }
+                        }
+                    }
+                }
+                queue = nextQueue
+                if (queue.isEmpty()) break
+            }
+            collected.addAll(queue.map { it.first })
+            return collected.distinct().sortedByDescending { u ->
+                val l = u.lowercase(Locale.US)
+                when {
+                    l.contains("hubcloud") -> 100
+                    l.contains("hubcdn") -> 95
+                    l.contains("hubdrive") -> 90
+                    l.contains("pixeldrain") -> 88
+                    l.contains("playdrive") -> 80
+                    else -> 50
+                }
+            }.take(10)
+        }
+
+        private fun resolveHubCdnToDirect(url: String, referer: String): Pair<String, String>? {
             val (finalUrl, html) = AnimeStreamResolver.fetchHtmlIpv4(url, referer)
-            if (html.isBlank()) return listOfNotNull(finalUrl.takeIf { it.isNotBlank() && it != url })
-            val doc = Jsoup.parse(html, finalUrl.ifBlank { url })
-            val out = mutableListOf<String>()
-            if (finalUrl.isNotBlank() && finalUrl != url && isSupportedMovieHost(finalUrl)) {
-                out.add(finalUrl)
-            }
-            doc.select("a[href], iframe[src]").forEach { el ->
-                val href = el.absUrl("href").ifBlank { el.absUrl("src") }.trim()
-                if (isSafeHttpUrl(href) && isSupportedMovieHost(href)) {
-                    out.add(href)
+            val candidates = mutableListOf<String>()
+            if (isSafeHttpUrl(finalUrl)) candidates.add(finalUrl)
+            if (html.isNotBlank()) {
+                Regex("""https?://[^"'\s<>]+""", RegexOption.IGNORE_CASE).findAll(html.replace("\\/", "/")).forEach { m ->
+                    candidates.add(m.value)
                 }
             }
-            // Extract JS window.location / atob / reurl redirects
-            Regex("""https?://[^"'\s<>]+""", RegexOption.IGNORE_CASE).findAll(html).forEach { m ->
-                val u = m.value.replace("\\/", "/")
-                if (isSafeHttpUrl(u) && isSupportedMovieHost(u) && !u.contains("hdhub4u", true)) {
-                    out.add(u)
+            for (cand in candidates.distinct()) {
+                val uri = runCatching { Uri.parse(cand) }.getOrNull() ?: continue
+                val rParam = uri.getQueryParameter("r")
+                if (!rParam.isNullOrBlank()) {
+                    val decoded = decodeBase64Safe(rParam)
+                    val innerLink = runCatching { Uri.parse(decoded).getQueryParameter("link") }.getOrNull()
+                    if (!innerLink.isNullOrBlank() && isSafeHttpUrl(innerLink)) {
+                        return innerLink to finalUrl.ifBlank { url }
+                    }
+                    if (isSafeHttpUrl(decoded) && AnimeStreamResolver.isDirectVideoStreamUrl(decoded)) {
+                        return decoded to finalUrl.ifBlank { url }
+                    }
+                }
+                val directLinkParam = uri.getQueryParameter("link")
+                if (!directLinkParam.isNullOrBlank() && isSafeHttpUrl(directLinkParam)) {
+                    return directLinkParam to finalUrl.ifBlank { url }
+                }
+                if (AnimeStreamResolver.isDirectVideoStreamUrl(cand)) {
+                    return cand to finalUrl.ifBlank { url }
                 }
             }
-            return out.distinct().take(12)
+            return null
         }
 
         private fun resolveHubDriveToStream(url: String, referer: String): Pair<String, String>? {
@@ -332,15 +538,17 @@ class HDHub4uScraper(
                 val href = a.absUrl("href").trim()
                 href.takeIf { isSafeHttpUrl(it) }
             }
-            // Prefer direct .mkv/.mp4 or pixeldrain or hubcloud
             candidates.firstOrNull { AnimeStreamResolver.isDirectVideoStreamUrl(it) }?.let {
                 return it to finalUrl.ifBlank { url }
+            }
+            candidates.firstOrNull { it.contains("hubcloud", true) || it.contains("gamerxyt", true) }?.let { hc ->
+                resolveHubCloudToDirect(hc, finalUrl.ifBlank { url })?.let { return it }
             }
             candidates.firstOrNull { it.contains("pixeldrain", true) }?.let { pd ->
                 resolvePixeldrainDirectUrl(pd)?.let { return it to "https://pixeldrain.com/" }
             }
-            candidates.firstOrNull { it.contains("hubcloud", true) || it.contains("gamerxyt", true) }?.let { hc ->
-                resolveHubCloudToDirect(hc, finalUrl.ifBlank { url })?.let { return it }
+            candidates.firstOrNull { it.contains("hubcdn", true) }?.let { hcdn ->
+                resolveHubCdnToDirect(hcdn, finalUrl.ifBlank { url })?.let { return it }
             }
             candidates.firstOrNull { it.contains("fsl", true) }?.let { fsl ->
                 resolveFslDirect(fsl, finalUrl.ifBlank { url })?.let { return it to finalUrl.ifBlank { url } }
@@ -361,33 +569,50 @@ class HDHub4uScraper(
                 val links = doc.select("a[href]").mapNotNull { el ->
                     val href = el.absUrl("href").trim()
                     href.takeIf { isSafeHttpUrl(it) }
+                }.filterNot {
+                    val l = it.lowercase(Locale.US)
+                    l.endsWith("hubcloud.fans/") || l.endsWith("hubcloud.fans") ||
+                        l.contains("/drive/admin") || l.contains("t.me/") || l.contains("google.com/search")
                 }
 
-                // Direct video link on page
-                links.firstOrNull { AnimeStreamResolver.isDirectVideoStreamUrl(it) }?.let {
+                // Direct R2 / .mkv / .mp4 / .m3u8 links on gamerxyt / hubcloud page
+                links.firstOrNull {
+                    val l = it.lowercase(Locale.US)
+                    l.contains("r2.cloudflarestorage.com") || l.contains("r2.dev/") ||
+                        AnimeStreamResolver.isDirectVideoStreamUrl(it)
+                }?.let {
                     return it to finalUrl.ifBlank { currentUrl }
                 }
-                // Pixeldrain button
+
+                // hbplay.pages.dev/?u=<base64_mkv>
+                links.firstOrNull { it.contains("hbplay.pages.dev", true) && it.contains("u=") }?.let { hb ->
+                    val uParam = runCatching { Uri.parse(hb).getQueryParameter("u").orEmpty() }.getOrDefault("")
+                    val decoded = decodeBase64Safe(uParam)
+                    if (isSafeHttpUrl(decoded)) {
+                        return decoded to finalUrl.ifBlank { currentUrl }
+                    }
+                }
+
+                // Pixeldrain button (supports pixeldrain.com & pixeldrain.dev)
                 links.firstOrNull { it.contains("pixeldrain", true) }?.let { pd ->
                     resolvePixeldrainDirectUrl(pd)?.let { return it to "https://pixeldrain.com/" }
                 }
-                // FSL / HubCDN button
-                links.firstOrNull {
-                    it.contains("fsl", true) || it.contains("hubcdn", true) || it.contains("cdn.", true)
-                }?.let { fsl ->
-                    resolveFslDirect(fsl, finalUrl.ifBlank { currentUrl })?.let {
-                        return it to finalUrl.ifBlank { currentUrl }
-                    }
+
+                // HubCDN / FSL button
+                links.firstOrNull { it.contains("hubcdn", true) }?.let { hcdn ->
+                    resolveHubCdnToDirect(hcdn, finalUrl.ifBlank { currentUrl })?.let { return it }
                 }
-                // Follow "Generate Direct Download Link" / gamerxyt / hubcloud next step
-                val nextHop = doc.select("a#download[href], a.btn[href], a[href*=gamerxyt], a[href*=hubcloud]")
-                    .mapNotNull { it.absUrl("href").trim().takeIf(::isSafeHttpUrl) }
-                    .firstOrNull { it != currentUrl && it != finalUrl }
+
+                // Follow gamerxyt.com/hubcloud.php or #download button FIRST (never hubcloud.fans/)
+                val nextHop = (links.firstOrNull { it.contains("gamerxyt", true) }
+                    ?: doc.select("a#download[href], a.btn-primary[href], a.btn-success[href]")
+                        .mapNotNull { it.absUrl("href").trim().takeIf(::isSafeHttpUrl) }
+                        .firstOrNull { it != currentUrl && it != finalUrl && !it.contains("/drive/admin") })
+
                 if (nextHop != null) {
                     currentRef = finalUrl.ifBlank { currentUrl }
                     currentUrl = nextHop
                 } else {
-                    // Check regex direct .mkv / .mp4 / .m3u8 inside inline JS
                     val regexDirect = Regex(
                         """https?://[^"'\s<>]+\.(?:mkv|mp4|m3u8)(?:\?[^"'\s<>]*)?""",
                         RegexOption.IGNORE_CASE
@@ -453,12 +678,117 @@ class HDHub4uScraper(
         return ""
     }
 
+    /**
+     * Searches HDHub4u via its live Typesense proxy API (`search.pingora.fyi` extracted from `/search.html`),
+     * with `Origin` and `Referer` headers set to [activeBaseUrl] so Cloudflare allows the JSON query.
+     */
     suspend fun searchMoviesAndSeries(query: String): List<AnimeSaltItem> = withContext(Dispatchers.IO) {
         val cleanQ = UnifiedAnimeMerger.normalizeTitleForSearch(query).ifBlank { query.trim() }
         if (cleanQ.isBlank()) return@withContext emptyList()
+
+        // 1. Primary: Pingora Typesense JSON Search (used by HDHub4u's /search.html)
+        val pingoraResults = searchViaPingora(cleanQ)
+        if (pingoraResults.isNotEmpty()) {
+            return@withContext pingoraResults
+        }
+
+        // 2. Fallback: parse /?s= ONLY if items actually match the search query
         val encoded = URLEncoder.encode(cleanQ, "UTF-8")
         val doc = fetchDocument("$activeBaseUrl/?s=$encoded") ?: return@withContext emptyList()
         parseCatalogDocument(doc, query = cleanQ)
+            .filter { UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 45 }
+    }
+
+    private fun searchViaPingora(query: String): List<AnimeSaltItem> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val baseOrigin = activeBaseUrl.trimEnd('/')
+        val proxyUrl = discoverPingoraProxyUrl(baseOrigin)
+        val sep = if (proxyUrl.contains("?")) "&" else "?"
+        val fullUrl = "${proxyUrl}${sep}q=$encoded" +
+            "&query_by=post_title,category,stars,director,imdb_id" +
+            "&query_by_weights=4,2,2,2,4" +
+            "&sort_by=sort_by_date:desc" +
+            "&limit=20&highlight_fields=none&use_cache=true&page=1"
+
+        return try {
+            val req = Request.Builder()
+                .url(fullUrl)
+                .get()
+                .header("User-Agent", AnimeStreamResolver.MOBILE_USER_AGENT)
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Origin", baseOrigin)
+                .header("Referer", "$baseOrigin/")
+                .build()
+            AnimeStreamResolver.ipv4HttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val body = resp.body?.string().orEmpty()
+                if (!body.trimStart().startsWith("{")) return emptyList()
+                val root = JSONObject(body)
+                val hits = root.optJSONArray("hits") ?: return emptyList()
+                buildList {
+                    for (i in 0 until hits.length()) {
+                        val hit = hits.optJSONObject(i) ?: continue
+                        val doc = hit.optJSONObject("document") ?: continue
+                        val rawTitle = doc.optString("post_title", "").trim()
+                        val rawLink = doc.optString("permalink", "").trim()
+                        if (rawTitle.isBlank() || rawLink.isBlank()) continue
+                        val fullLink = when {
+                            rawLink.startsWith("http://") || rawLink.startsWith("https://") -> rawLink
+                            rawLink.startsWith("/") -> "$baseOrigin$rawLink"
+                            else -> "$baseOrigin/$rawLink"
+                        }
+                        val thumb = doc.optString("post_thumbnail", "").trim()
+                        val catsArr = doc.optJSONArray("category")
+                        val cats = buildList {
+                            if (catsArr != null) {
+                                for (c in 0 until catsArr.length()) {
+                                    add(catsArr.optString(c, ""))
+                                }
+                            }
+                        }
+                        val catText = cats.joinToString(" ")
+                        val isSeries = SERIES_HINT_REGEX.containsMatchIn(rawTitle) ||
+                            SERIES_HINT_REGEX.containsMatchIn(catText) ||
+                            fullLink.contains("-series", ignoreCase = true) ||
+                            fullLink.contains("season-", ignoreCase = true)
+                        val year = YEAR_REGEX.find(rawTitle)?.groupValues?.getOrNull(1).orEmpty()
+                        val langs = extractLanguagesArray("$rawTitle $catText").ifEmpty {
+                            if (rawTitle.contains("dual", true) || rawTitle.contains("multi", true) ||
+                                catText.contains("dual", true)
+                            ) listOf("Hindi", "English") else listOf("Hindi")
+                        }
+                        add(
+                            AnimeSaltItem(
+                                id = "hdhub_${fullLink.hashCode().toUInt()}",
+                                title = rawTitle,
+                                imageUrl = thumb,
+                                url = fullLink,
+                                type = if (isSeries) "SERIES" else "MOVIE",
+                                year = year,
+                                availableLanguages = langs
+                            )
+                        )
+                    }
+                }.sortedByDescending { item ->
+                    UnifiedAnimeMerger.computeTitleMatchScore(query, item.title)
+                }
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun discoverPingoraProxyUrl(baseOrigin: String): String {
+        return try {
+            val (_, html) = AnimeStreamResolver.fetchHtmlIpv4("$baseOrigin/search.html", "$baseOrigin/")
+            val match = Regex("""proxyUrl\s*:\s*["'](https?://[^"']+)["']""").find(html)?.groupValues?.getOrNull(1)
+            if (!match.isNullOrBlank() && isSafeHttpUrl(match)) {
+                cachedPingoraSearchUrl = match
+            }
+            cachedPingoraSearchUrl
+        } catch (_: Throwable) {
+            cachedPingoraSearchUrl
+        }
     }
 
     suspend fun fetchHomePreviewItems(limit: Int = 12): List<AnimeSaltItem> = withContext(Dispatchers.IO) {
@@ -467,7 +797,7 @@ class HDHub4uScraper(
     }
 
     private fun parseCatalogDocument(doc: Document, query: String): List<AnimeSaltItem> {
-        val candidates = doc.select("ul.recent-movies li, .movie-grid article, article.post, .thumb, .bw_postlist li")
+        val candidates = doc.select("ul.recent-movies li, li.thumb, .movie-grid article, article.post, .bw_postlist li")
         val results = mutableListOf<AnimeSaltItem>()
         val seenUrls = HashSet<String>()
 
@@ -477,11 +807,13 @@ class HDHub4uScraper(
             val lowerHref = href.lowercase(Locale.US)
             if (lowerHref.contains("/category/") || lowerHref.contains("/tag/") ||
                 lowerHref.contains("/page/") || lowerHref.contains("how-to-download") ||
-                lowerHref.contains("t.me/")
+                lowerHref.contains("t.me/") || lowerHref.endsWith("/app/")
             ) {
                 return
             }
-            val rawTitle = anchor.attr("title").ifBlank { anchor.text() }
+            val rawTitle = anchor.attr("title")
+                .ifBlank { anchor.attr("aria-label") }
+                .ifBlank { anchor.text() }
                 .ifBlank { containerText }
                 .replace(Regex("""\s+"""), " ")
                 .trim()
@@ -533,12 +865,9 @@ class HDHub4uScraper(
             ?.ifBlank { doc.title().substringBefore(" - ") }.orEmpty()
         if (title.isBlank()) return@withContext null
 
-        val content = doc.selectFirst(".entry-content, main, article") ?: doc.body()
-        val poster = resolveImage(
-            doc.selectFirst("meta[property=og:image]")?.let { null } ?: content.selectFirst("img")
-        ).ifBlank {
-            doc.selectFirst("meta[property=og:image]")?.attr("content").orEmpty()
-        }
+        val content = doc.selectFirst(".entry-content") ?: doc.selectFirst("main") ?: doc.body()
+        val poster = resolveImage(content.selectFirst("img.nx-poster, img"))
+            .ifBlank { doc.selectFirst("meta[property=og:image]")?.attr("content").orEmpty() }
         val year = YEAR_REGEX.find(title)?.groupValues?.getOrNull(1).orEmpty()
         val genres = doc.select("a[rel=category tag], .post-categories a")
             .map { it.text().trim() }
@@ -551,32 +880,31 @@ class HDHub4uScraper(
             .firstOrNull { it.length in 40..900 && !it.contains("download", true) && !it.contains("telegram", true) }
             .orEmpty()
 
-        val languages = extractLanguagesArray("${title} ${content.text().take(1000)}").ifEmpty {
+        val languages = extractLanguagesArray("$title ${content.text().take(1000)}").ifEmpty {
             listOf("Hindi", "English")
         }
 
-        // Parse links inside content into Seasons / Episodes or Movie Servers
         val parsedEpisodes = mutableListOf<AnimeSaltEpisode>()
         val movieServers = mutableListOf<AnimeSaltServer>()
         var currentSeason = detectSeasonFromRaw(title)
 
-        val elements = content.select("h2, h3, h4, p, div, a[href]")
+        // Iterate only over heading/row containers (h2, h3, h4, p, li) — NEVER outer <div> wrappers!
+        val rowElements = content.select("h2, h3, h4, p, li")
         val seenEpisodeKeys = HashSet<String>()
         val seenMovieLinks = HashSet<String>()
 
-        elements.forEach { el ->
-            val tag = el.tagName().lowercase(Locale.US)
+        rowElements.forEach { el ->
             val text = el.text().trim()
-            if (tag in setOf("h2", "h3", "h4", "p") && text.length < 140) {
+            if (text.length < 120) {
                 SEASON_HEADING_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { sNum ->
                     if (sNum in 1..40) currentSeason = sNum
                 }
             }
 
-            if (tag == "a" || el.selectFirst("a[href]") != null) {
-                val anchors = if (tag == "a") listOf(el) else el.select("a[href]")
+            val anchors = el.select("a[href]")
+            if (anchors.isNotEmpty()) {
                 val epMatch = EPISODE_LABEL_REGEX.find(text)
-                if (epMatch != null && anchors.isNotEmpty()) {
+                if (epMatch != null && text.length < 140) {
                     val epNum = epMatch.groupValues.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
                     val streamUrls = anchors.mapNotNull { a ->
                         val href = a.absUrl("href").trim()
@@ -608,6 +936,23 @@ class HDHub4uScraper(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // Fallback if post has bare <a> tags outside h2/h3/h4/p/li
+        if (parsedEpisodes.isEmpty() && movieServers.isEmpty()) {
+            content.select("a[href]").forEach { a ->
+                val href = a.absUrl("href").trim()
+                if (isSafeHttpUrl(href) && isSupportedMovieHost(href) && seenMovieLinks.add(href)) {
+                    movieServers.add(
+                        AnimeSaltServer(
+                            name = normalizeMovieServerLabel(a.text().trim(), href),
+                            embedUrl = href,
+                            language = languages.joinToString(", "),
+                            sourceName = SOURCE_NAME
+                        )
+                    )
                 }
             }
         }
@@ -661,31 +1006,25 @@ class HDHub4uScraper(
             rawLinks.take(6).map { link ->
                 async {
                     val lower = link.lowercase(Locale.US)
-                    if (lower.contains("gadgetsweb") || lower.contains("hblinks") || lower.contains("hdstream4u")) {
-                        val (_, html) = AnimeStreamResolver.fetchHtmlIpv4(link, "$activeBaseUrl/")
-                        val found = mutableListOf<AnimeSaltServer>()
-                        if (html.isNotBlank()) {
-                            val doc = Jsoup.parse(html, link)
-                            doc.select("a[href]").forEach { a ->
-                                val href = a.absUrl("href").trim()
-                                if (isSafeHttpUrl(href) && isSupportedMovieHost(href) && !href.contains("hdhub4u", true)) {
-                                    found.add(
-                                        AnimeSaltServer(
-                                            name = normalizeMovieServerLabel(a.text().trim(), href),
-                                            embedUrl = href,
-                                            sourceName = SOURCE_NAME
-                                        )
-                                    )
-                                }
+                    if (lower.contains("greenmotors") || lower.contains("gadgetsweb") || lower.contains("hblinks")) {
+                        val unwrapped = unwrapRedirectorChain(link, "$activeBaseUrl/")
+                        if (unwrapped.isNotEmpty()) {
+                            unwrapped.map { target ->
+                                AnimeSaltServer(
+                                    name = normalizeMovieServerLabel("", target),
+                                    embedUrl = target,
+                                    sourceName = SOURCE_NAME
+                                )
                             }
-                        }
-                        if (found.isNotEmpty()) found else listOf(
-                            AnimeSaltServer(
-                                name = normalizeMovieServerLabel("", link),
-                                embedUrl = link,
-                                sourceName = SOURCE_NAME
+                        } else {
+                            listOf(
+                                AnimeSaltServer(
+                                    name = normalizeMovieServerLabel("", link),
+                                    embedUrl = link,
+                                    sourceName = SOURCE_NAME
+                                )
                             )
-                        )
+                        }
                     } else {
                         listOf(
                             AnimeSaltServer(
@@ -704,11 +1043,13 @@ class HDHub4uScraper(
             .sortedByDescending { srv ->
                 val u = srv.embedUrl.lowercase(Locale.US)
                 when {
-                    u.contains("playdrive") -> 100
+                    u.contains("hubcloud") -> 100
+                    u.contains("hubcdn") -> 96
                     u.contains("pixeldrain") -> 95
                     u.contains("fsl") -> 92
-                    u.contains("hubcloud") -> 90
-                    u.contains("hubdrive") -> 85
+                    u.contains("hubdrive") -> 88
+                    u.contains("playdrive") -> 85
+                    u.contains("hdstream4u") -> 82
                     else -> 60
                 }
             }
@@ -724,10 +1065,13 @@ class HDHub4uScraper(
         val l = url.lowercase(Locale.US)
         val base = when {
             l.contains("playdrive") -> "PlayDrive"
+            l.contains("hdstream4u") -> "HDStream4u"
             l.contains("hubcloud") -> "HubCloud"
+            l.contains("hubcdn") -> "HubCDN"
             l.contains("pixeldrain") -> "Pixeldrain"
-            l.contains("fsl") -> "FSL"
+            l.contains("fsl") -> "FSL Cloud"
             l.contains("hubdrive") -> "HubDrive"
+            l.contains("advtpe") || l.contains("streamtape") -> "StreamPlayer"
             else -> rawLabel.replace(Regex("""\s+"""), " ").trim().take(24).ifBlank { "Stream" }
         }
         val quality = Regex("""\b(480p|720p|1080p|2160p|4k)\b""", RegexOption.IGNORE_CASE)

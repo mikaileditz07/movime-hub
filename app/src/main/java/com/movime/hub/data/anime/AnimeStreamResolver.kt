@@ -289,7 +289,13 @@ object AnimeStreamResolver {
             lower.contains("hubcdn") ||
             lower.contains("gamerxyt") ||
             lower.contains("hblinks") ||
-            lower.contains("gadgetsweb")
+            lower.contains("gadgetsweb") ||
+            lower.contains("greenmotors") ||
+            lower.contains("advtpe") ||
+            lower.contains("streamtape") ||
+            lower.contains("hbplay.pages.dev") ||
+            lower.contains("r2.cloudflarestorage.com") ||
+            lower.contains("r2.dev/")
     }
 
     fun isNonStreamableFileHost(url: String): Boolean {
@@ -406,6 +412,8 @@ object AnimeStreamResolver {
             u.contains("wixstatic.com") ||
             u.contains("sharepoint.com") ||
             u.contains("r2.dev/") ||
+            u.contains("r2.cloudflarestorage.com/") ||
+            u.contains("response-content-disposition=") ||
             u.contains("workers.dev/") ||
             u.contains("/api/file/")
     }
