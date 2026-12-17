@@ -443,7 +443,7 @@ class HDHub4uScraper(
             var queue = listOf(startUrl to initialReferer)
             val visited = HashSet<String>()
 
-            repeat(2) {
+            for (hop in 0 until 2) {
                 val nextQueue = mutableListOf<Pair<String, String>>()
                 for ((url, ref) in queue) {
                     if (!visited.add(url)) continue
