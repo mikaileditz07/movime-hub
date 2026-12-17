@@ -45,6 +45,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -86,12 +88,21 @@ fun AnimePosterArtwork(
     imageUrl: String,
     modifier: Modifier = Modifier,
     aspectRatio: String = "2:3",
-    focusX: Int = 50
+    focusX: Int = 50,
+    focusY: Int = 50,
+    zoomScale: Float = 1.0f
 ) {
     val normalizedRatio = normalizeAnimeAspectRatio(aspectRatio, "2:3")
     val isWide = normalizedRatio == "16:9"
-    val horizontalBias = ((focusX.coerceIn(0, 100) / 50f) - 1f).coerceIn(-1f, 1f)
-    val verticalBias = if (isWide) -0.5f else -0.6f
+    val clampedX = focusX.coerceIn(0, 100)
+    val clampedY = focusY.coerceIn(0, 100)
+    val horizontalBias = ((clampedX / 50f) - 1f).coerceIn(-1f, 1f)
+    val verticalBias = if (clampedY == 50) {
+        if (isWide) -0.5f else -0.6f
+    } else {
+        ((clampedY / 50f) - 1f).coerceIn(-1f, 1f)
+    }
+    val effectiveZoom = zoomScale.coerceIn(1.0f, 2.5f)
     val cropAlignment = remember(horizontalBias, verticalBias) {
         BiasAlignment(horizontalBias = horizontalBias, verticalBias = verticalBias)
     }
@@ -142,8 +153,19 @@ fun AnimePosterArtwork(
                         .fillMaxSize()
                         .padding(5.dp)
                         .clip(RoundedCornerShape(6.dp))
+                        .graphicsLayer {
+                            scaleX = effectiveZoom
+                            scaleY = effectiveZoom
+                            transformOrigin = TransformOrigin(clampedX / 100f, clampedY / 100f)
+                        }
                 } else {
-                    Modifier.fillMaxSize()
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = effectiveZoom
+                            scaleY = effectiveZoom
+                            transformOrigin = TransformOrigin(clampedX / 100f, clampedY / 100f)
+                        }
                 }
             )
         } else {
@@ -183,13 +205,17 @@ fun AnimePosterCard(
     modifier: Modifier = Modifier,
     cardWidth: Dp? = 114.dp,
     categoryAspectRatio: String = "2:3",
-    categoryFocusX: Int = 50
+    categoryFocusX: Int = 50,
+    categoryFocusY: Int = 50,
+    categoryZoom: Float = 1.0f
 ) {
     val resolvedRatio = normalizeAnimeAspectRatio(
         entry.item.aspectRatio.ifBlank { categoryAspectRatio },
         normalizeAnimeAspectRatio(categoryAspectRatio, "2:3")
     )
     val resolvedFocusX = entry.item.focusX.coerceIn(0, 100)
+    val resolvedFocusY = entry.item.focusY.coerceIn(0, 100)
+    val resolvedZoom = entry.item.backdropZoom.coerceIn(1.0f, 2.5f)
     val isWide = resolvedRatio == "16:9"
     val effectiveCardWidth = when {
         cardWidth == null -> null
@@ -226,7 +252,9 @@ fun AnimePosterCard(
                         .fillMaxWidth()
                         .clipToBounds(),
                     aspectRatio = resolvedRatio,
-                    focusX = if (entry.item.focusX == 50 && categoryFocusX != 50) categoryFocusX else resolvedFocusX
+                    focusX = if (entry.item.focusX == 50 && categoryFocusX != 50) categoryFocusX else resolvedFocusX,
+                    focusY = if (entry.item.focusY == 50 && categoryFocusY != 50) categoryFocusY else resolvedFocusY,
+                    zoomScale = if (entry.item.backdropZoom <= 1.01f && categoryZoom > 1.01f) categoryZoom else resolvedZoom
                 )
 
                 // Compact top-right language badge (MovieBox style: "Hindi", "English", "Multi")
@@ -331,15 +359,24 @@ fun AnimeHeroBannerCarousel(
                 .testTag("anime_hero_banner_pager")
         ) { pageIdx ->
             val slide = slides[pageIdx]
-            val horizontalBias = ((slide.item.focusX.coerceIn(0, 100) / 50f) - 1f).coerceIn(-1f, 1f)
-            val heroAlignment = remember(horizontalBias) {
-                BiasAlignment(horizontalBias = horizontalBias, verticalBias = -0.35f)
+            val clampedX = slide.item.focusX.coerceIn(0, 100)
+            val clampedY = slide.item.focusY.coerceIn(0, 100)
+            val zoomScale = slide.item.backdropZoom.coerceIn(1.0f, 2.5f)
+            val horizontalBias = ((clampedX / 50f) - 1f).coerceIn(-1f, 1f)
+            val verticalBias = if (clampedY == 50) {
+                -0.35f
+            } else {
+                ((clampedY / 50f) - 1f).coerceIn(-1f, 1f)
+            }
+            val heroAlignment = remember(horizontalBias, verticalBias) {
+                BiasAlignment(horizontalBias = horizontalBias, verticalBias = verticalBias)
             }
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(232.dp)
+                    .clipToBounds()
                     .background(Color(0xFF0E1016))
                     .clickable { onWatchClick(slide) }
                     .testTag("anime_hero_slide_$pageIdx")
@@ -352,7 +389,13 @@ fun AnimeHeroBannerCarousel(
                         contentScale = ContentScale.Crop,
                         alignment = heroAlignment,
                         maxDecodeSizePx = 720,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = zoomScale
+                                scaleY = zoomScale
+                                transformOrigin = TransformOrigin(clampedX / 100f, clampedY / 100f)
+                            }
                     )
                 }
 

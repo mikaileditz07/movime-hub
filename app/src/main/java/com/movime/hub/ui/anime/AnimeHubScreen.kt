@@ -945,7 +945,9 @@ private fun AnimeCarouselSection(
                     onClick = { onAnimeClick(entry) },
                     cardWidth = 114.dp,
                     categoryAspectRatio = category.cardRatio,
-                    categoryFocusX = category.focusX
+                    categoryFocusX = category.focusX,
+                    categoryFocusY = category.focusY,
+                    categoryZoom = category.backdropZoom
                 )
             }
         }
