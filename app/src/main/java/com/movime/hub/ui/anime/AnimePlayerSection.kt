@@ -1328,15 +1328,27 @@ private fun LumiNativeProVideoPlayer(
                     if (down.position.x < size.width * 0.5f) {
                         return@awaitEachGesture
                     }
-                    val releasedEarly = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                        waitForUpOrCancellation()
-                    }
-                    if (releasedEarly == null) {
+                    val cancelledBeforeLongPress = withTimeoutOrNull(450L) {
+                        while (true) {
+                            val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            val allUp = ev.changes.none { it.pressed }
+                            val moved = ev.changes.any { change ->
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                (dx * dx + dy * dy) > (viewConfiguration.touchSlop * viewConfiguration.touchSlop)
+                            }
+                            if (allUp || moved) return@withTimeoutOrNull true
+                        }
+                        @Suppress("UNREACHABLE_CODE")
+                        true
+                    } ?: false
+
+                    if (!cancelledBeforeLongPress) {
                         isHold2xActive = true
                         exoPlayer.playbackParameters = PlaybackParameters(2.0f)
                         try {
                             do {
-                                val event = awaitPointerEvent()
+                                val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                             } while (event.changes.any { it.pressed })
                         } finally {
                             isHold2xActive = false
