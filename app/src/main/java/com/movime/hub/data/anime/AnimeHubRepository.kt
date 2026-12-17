@@ -1681,7 +1681,7 @@ class AnimeHubRepository(
         if (FourKHdHubScraper.is4kHdHubUrl(primaryEpUrl)) {
             val fkDef = async {
                 withTimeoutOrNull(18000L) {
-                    collapseFourKHdHubStreams(fourKHdHubScraper.fetchEpisodeStreams(primaryEpUrl))
+                    collapseFourKHdHubStreams(fourKHdHubScraper.resolveEpisodeStreams(primaryEpUrl))
                 }
             }
             val mbDef = if (queryTitle.isNotBlank()) {
@@ -2221,7 +2221,7 @@ class AnimeHubRepository(
                 }?.url ?: details.episodes.firstOrNull()?.url.orEmpty()
             }
             if (epUrl.isBlank()) return@withTimeoutOrNull null
-            val resolved = fourKHdHubScraper.fetchEpisodeStreams(epUrl)
+            val resolved = fourKHdHubScraper.resolveEpisodeStreams(epUrl)
             collapseFourKHdHubStreams(resolved).firstOrNull()
         }
     }

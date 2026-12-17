@@ -414,7 +414,7 @@ class AnimeDownloadController private constructor(private val appContext: Contex
         knownDurationMs: Long = 0L
     ): Map<Int, Map<AnimeDownloadQuality, Long>> = withContext(Dispatchers.IO) {
         if (episodes.isEmpty()) return@withContext emptyMap()
-        val repo = AnimeHubRepository.getInstance(appContext)
+        val repo = AnimeHubRepository()
         coroutineScope {
             episodes.take(12).map { ep ->
                 async {
