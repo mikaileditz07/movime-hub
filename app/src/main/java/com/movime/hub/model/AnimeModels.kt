@@ -33,6 +33,8 @@ data class AnimeCatalogItem(
     val overrideBackdrop: String = "",
     val aspectRatio: String = "2:3",
     val focusX: Int = 50,
+    val focusY: Int = 50,
+    val backdropZoom: Float = 1.0f,
     val sourceName: String = "",
     val sourceUrls: List<String> = emptyList(),
     val extraSourceUrls: List<String> = emptyList(),
@@ -170,6 +172,8 @@ data class GistRawAnimeEntry(
     val backdropUrl: String = "",
     val aspectRatio: String = "",
     val focusX: Int? = null,
+    val focusY: Int? = null,
+    val backdropZoom: Float? = null,
     val anilistId: Int = 0,
     val year: String = "",
     val score: String = "",
@@ -189,6 +193,8 @@ data class AnimeCategorySection(
     val title: String,
     val cardRatio: String = "2:3",
     val focusX: Int = 50,
+    val focusY: Int = 50,
+    val backdropZoom: Float = 1.0f,
     val rawItems: List<GistRawAnimeEntry> = emptyList(),
     val queries: List<String> = emptyList(),
     val entries: List<EnrichedAnimeEntry> = emptyList()
@@ -453,10 +459,10 @@ object DefaultAnimeCategories {
 
 private val BRACKETS_REGEX = Regex("""\(.*?\)|\[.*?]""")
 private val TITLE_NOISE_REGEX = Regex(
-    """hindi\s*dubbed|hindi|english|bengali|tamil|telugu|season\s*\d+|s\d+|episode\s*\d+|episodes|480p|720p|1080p|2160p|4k|dual\s*audio|multi\s*audio|watch\s*online|download|web-dl|bluray|hdrip|hd""",
+    """hindi\s*dubbed|hindi|english|bengali|tamil|telugu|season\s*\d+|s\d+|episode\s*\d+|episodes|full\s*movie|imax|web[\s\-]*dl|webrip|10bit|x264|x265|hevc|ddp?5\.1|esub|hdtc|org|480p|720p|1080p|2160p|4k|dual\s*audio|multi\s*audio|watch\s*online|download|bluray|hdrip|hd""",
     RegexOption.IGNORE_CASE
 )
-private val TITLE_SEP_REGEX = Regex("""[-:|–—]+""")
+private val TITLE_SEP_REGEX = Regex("""[-:|–—&]+""")
 private val MULTI_SPACE_REGEX = Regex("""\s+""")
 private val FRANCHISE_STOP_REGEX = Regex(
     """\b(part|cour|arc|chapter|final|the|shippuden|brotherhood|thousand|year|blood|war)\b""",
@@ -657,4 +663,40 @@ fun parseAnimeFocusX(rawPos: Any?, fallback: Int = 50): Int {
         }
     }
     return fallback.coerceIn(0, 100)
+}
+
+fun parseAnimeFocusY(rawPos: Any?, fallback: Int = 50): Int {
+    when (rawPos) {
+        is Number -> {
+            val v = rawPos.toFloat()
+            if (!v.isNaN()) return v.toInt().coerceIn(0, 100)
+        }
+        is String -> {
+            val trimmed = rawPos.trim().lowercase()
+            if (trimmed.isEmpty()) return fallback.coerceIn(0, 100)
+            return when (trimmed) {
+                "top" -> 0
+                "bottom" -> 100
+                "center", "middle" -> 50
+                else -> {
+                    val numeric = trimmed.removeSuffix("%").trim().toFloatOrNull()
+                    numeric?.toInt()?.coerceIn(0, 100) ?: fallback.coerceIn(0, 100)
+                }
+            }
+        }
+    }
+    return fallback.coerceIn(0, 100)
+}
+
+fun parseAnimeBackdropZoom(rawZoom: Any?, fallback: Float = 1.0f): Float {
+    val parsed = when (rawZoom) {
+        is Number -> rawZoom.toFloat()
+        is String -> rawZoom.trim().removeSuffix("x").toFloatOrNull()
+        else -> null
+    }
+    return if (parsed != null && !parsed.isNaN()) {
+        parsed.coerceIn(1.0f, 2.5f)
+    } else {
+        fallback.coerceIn(1.0f, 2.5f)
+    }
 }
