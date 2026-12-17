@@ -454,7 +454,7 @@
               <span>Cover Zoom (Scale)</span>
               <span id="draftZoomVal">1.00x</span>
             </div>
-            <input id="draftZoom" type="range" min="1.00" max="2.50" step="0.05" value="1.00" style="padding:0; accent-color:#ffffff; cursor:pointer;" oninput="updateDraftPreview()" />
+            <input id="draftZoom" type="range" min="0.50" max="2.50" step="0.05" value="1.00" style="padding:0; accent-color:#ffffff; cursor:pointer;" oninput="updateDraftPreview()" />
           </div>
         </div>
         <div>
@@ -766,7 +766,7 @@
           score: "HD",
           genres: m.primaryGenreName ? [m.primaryGenreName] : [media === "tvShow" ? "Web Series" : "Movie"],
           posterUrl: hiPoster || rawArt,
-          backdropUrl: hiBack || hiPoster || rawArt,
+          backdropUrl: "",
           synopsis: m.longDescription || m.shortDescription || "",
           anilistId: 0,
           sourceUrl: ""
@@ -941,7 +941,7 @@
       const title = document.getElementById("draftTitle").value.trim() || "Preview Title";
       const fx = Math.max(0, Math.min(100, Number(document.getElementById("draftFocusX").value || 50)));
       const fy = Math.max(0, Math.min(100, Number(document.getElementById("draftFocusY").value || 50)));
-      const zm = Math.max(1.0, Math.min(2.5, Number(document.getElementById("draftZoom").value || 1.0)));
+      const zm = Math.max(0.5, Math.min(2.5, Number(document.getElementById("draftZoom").value || 1.0)));
 
       document.getElementById("draftFocusXVal").textContent = `${fx}%`;
       document.getElementById("draftFocusYVal").textContent = `${fy}%`;
@@ -974,7 +974,7 @@
       document.getElementById("draftYear").value = item.year || "";
       document.getElementById("draftScore").value = item.score || "";
       document.getElementById("draftPoster").value = item.posterUrl || "";
-      document.getElementById("draftBackdrop").value = item.backdropUrl || item.posterUrl || "";
+      document.getElementById("draftBackdrop").value = item.backdropUrl || "";
       document.getElementById("draftGenres").value = (item.genres || []).join(", ");
       document.getElementById("draftSourceUrl").value = item.sourceUrl || "";
       document.getElementById("draftSynopsis").value = item.synopsis || "";
@@ -996,7 +996,7 @@
       const genres = genresRaw.split(",").map(s => s.trim()).filter(Boolean);
       const focusX = Math.max(0, Math.min(100, Number(document.getElementById("draftFocusX").value || 50)));
       const focusY = Math.max(0, Math.min(100, Number(document.getElementById("draftFocusY").value || 50)));
-      const zoom = Number(Math.max(1.0, Math.min(2.5, Number(document.getElementById("draftZoom").value || 1.0))).toFixed(2));
+      const zoom = Number(Math.max(0.5, Math.min(2.5, Number(document.getElementById("draftZoom").value || 1.0))).toFixed(2));
       return {
         title,
         type: document.getElementById("draftType").value,
@@ -1135,7 +1135,7 @@
         : appState.heroBanners.map((item, i) => {
           const fx = Math.max(0, Math.min(100, Number(item.focusX ?? 50)));
           const fy = Math.max(0, Math.min(100, Number(item.focusY ?? 50)));
-          const zm = Math.max(1.0, Math.min(2.5, Number(item.zoom ?? item.backdropZoom ?? 1.0)));
+          const zm = Math.max(0.5, Math.min(2.5, Number(item.zoom ?? item.backdropZoom ?? 1.0)));
           return `
           <div class="media-card hero-card">
             <div class="art">
@@ -1185,7 +1185,7 @@
           : items.map((item, i) => {
             const fx = Math.max(0, Math.min(100, Number(item.focusX ?? 50)));
             const fy = Math.max(0, Math.min(100, Number(item.focusY ?? 50)));
-            const zm = Math.max(1.0, Math.min(2.5, Number(item.zoom ?? item.backdropZoom ?? 1.0)));
+            const zm = Math.max(0.5, Math.min(2.5, Number(item.zoom ?? item.backdropZoom ?? 1.0)));
             return `
             <div class="media-card">
               <div class="art">
