@@ -423,6 +423,7 @@ class AnimeDownloadController private constructor(private val appContext: Contex
                         val epStreams = pre.ifEmpty {
                             repo.resolveEpisodeStreams(
                                 episode = ep,
+                                activeRawPostTitle = cleanTitle,
                                 cleanTitle = cleanTitle,
                                 seasonNumber = seasonNumber,
                                 isMovie = isMovie
