@@ -708,8 +708,8 @@ fun parseAnimeBackdropZoom(rawZoom: Any?, fallback: Float = 1.0f): Float {
         else -> null
     }
     return if (parsed != null && !parsed.isNaN()) {
-        parsed.coerceIn(1.0f, 2.5f)
+        parsed.coerceIn(0.5f, 2.5f)
     } else {
-        fallback.coerceIn(1.0f, 2.5f)
+        fallback.coerceIn(0.5f, 2.5f)
     }
 }
