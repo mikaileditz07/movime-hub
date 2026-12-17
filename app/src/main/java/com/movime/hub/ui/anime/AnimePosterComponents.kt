@@ -371,7 +371,7 @@ fun AnimeHeroBannerCarousel(
             val heroAlignment = remember(horizontalBias, verticalBias) {
                 BiasAlignment(horizontalBias = horizontalBias, verticalBias = verticalBias)
             }
-            val isPortraitFallback = slide.item.backdropUrl.isBlank() ||
+            val isPortraitFallback = slide.item.overrideBackdrop.isBlank() ||
                 slide.resolvedBackdrop == slide.resolvedPoster
 
             Box(
