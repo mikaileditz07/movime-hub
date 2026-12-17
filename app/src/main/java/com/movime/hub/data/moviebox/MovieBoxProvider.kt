@@ -5,6 +5,7 @@ import com.movime.hub.data.anime.AnimeSaltEpisode
 import com.movime.hub.data.anime.AnimeSaltItem
 import com.movime.hub.model.AnimeStream
 import com.movime.hub.model.AnimeStreamKind
+import com.movime.hub.model.AnimeStreamQualityVariant
 import com.movime.hub.model.AnimeStreamType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -334,7 +335,7 @@ class MovieBoxProvider(
 
         val allPairs = primaryDeferred.await() + dubDeferreds.awaitAll().flatten()
 
-        allPairs.mapNotNull { (rel, langOverride) ->
+        val rawVariants = allPairs.mapNotNull { (rel, langOverride) ->
             val mirror = rel.mirrors.firstOrNull() ?: return@mapNotNull null
             val url = mirror.resolverUrl.trim()
             if (url.isBlank()) return@mapNotNull null
@@ -347,28 +348,57 @@ class MovieBoxProvider(
                 headerMap["User-Agent"] = client.userAgent
             }
 
-            val langList = listOfNotNull(
-                langOverride?.trim()?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
-            )
-            val langTag = if (langList.isNotEmpty()) " (${langList.first()})" else ""
-            val qualTag = rel.quality?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
-            val isPreviewClip = url.contains("/preview/", ignoreCase = true)
-            val previewSuffix = if (isPreviewClip) " [15m Preview]" else ""
-            val cleanLabel = "MovieBox$langTag$qualTag$previewSuffix".trim()
+            val langName = langOverride?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+                ?: "Original Audio"
+            val qualLabel = rel.quality?.takeIf { it.isNotBlank() }?.uppercase() ?: "AUTO"
 
-            AnimeStream(
-                label = cleanLabel,
-                langs = langList,
-                url = url,
-                type = AnimeStreamType.VIDEO,
-                kind = AnimeStreamKind.VIDEO,
-                refererUrl = headerMap["Referer"].orEmpty(),
-                embedPageUrl = url,
-                userAgent = headerMap["User-Agent"].orEmpty(),
-                sourceName = SOURCE_NAME,
-                headers = headerMap
+            Triple(
+                AnimeStreamQualityVariant(
+                    label = qualLabel,
+                    url = url,
+                    headers = headerMap,
+                    language = langName,
+                    isHls = false
+                ),
+                rel.resolutionNum(),
+                url.contains("/preview/", ignoreCase = true)
             )
         }
+
+        if (rawVariants.isEmpty()) return@coroutineScope emptyList()
+
+        val hasFull = rawVariants.any { !it.third }
+        val usableVariants = if (hasFull) rawVariants.filter { !it.third } else rawVariants
+
+        // Order: Hindi/English first or highest resolution first, collapsing ALL resolutions & dubs
+        // into ONE clean "MovieBox" server so Select Server stays clean and Player handles Quality/Audio!
+        val sortedVariants = usableVariants.sortedWith(
+            compareBy<Triple<AnimeStreamQualityVariant, Long, Boolean>> { it.third }
+                .thenByDescending { it.second }
+        ).map { it.first }
+
+        val primary = sortedVariants.first()
+        val allLangs = sortedVariants.map { it.language }.filter { it.isNotBlank() }.distinct()
+        val isPreviewOnly = !hasFull
+        val serverLabel = if (isPreviewOnly) "MovieBox [15m Preview]" else SOURCE_NAME
+
+        listOf(
+            AnimeStream(
+                label = serverLabel,
+                langs = allLangs,
+                url = primary.url,
+                type = AnimeStreamType.VIDEO,
+                kind = AnimeStreamKind.VIDEO,
+                refererUrl = primary.headers["Referer"].orEmpty(),
+                embedPageUrl = primary.url,
+                userAgent = primary.headers["User-Agent"].orEmpty(),
+                sourceName = SOURCE_NAME,
+                qualityLabel = primary.label,
+                headers = primary.headers,
+                qualityVariants = sortedVariants
+            )
+        )
     }
 
     private suspend fun fetchSubjectReleases(
