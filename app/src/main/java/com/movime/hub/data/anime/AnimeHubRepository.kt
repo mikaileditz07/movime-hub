@@ -2494,15 +2494,44 @@ class AnimeHubRepository(
     private val recommendationsByAnimeCache =
         ConcurrentHashMap<String, Pair<List<String>, List<EnrichedAnimeEntry>>>()
 
+    private fun isLiveActionEntry(entry: EnrichedAnimeEntry): Boolean {
+        val url = entry.item.url
+        val src = entry.item.sourceName
+        if (MovieBoxProvider.isMovieBoxUrl(url) ||
+            HDHub4uScraper.isHDHubUrl(url) ||
+            FourKHdHubScraper.is4kHdHubUrl(url) ||
+            src.equals(MovieBoxProvider.SOURCE_NAME, ignoreCase = true) ||
+            src.equals(HDHub4uScraper.SOURCE_NAME, ignoreCase = true) ||
+            src.equals(FourKHdHubScraper.SOURCE_NAME, ignoreCase = true)
+        ) return true
+        return (entry.meta?.anilistId ?: 0) <= 0 &&
+            (entry.item.type.equals("MOVIE", ignoreCase = true) ||
+                entry.item.type.equals("SERIES", ignoreCase = true)) &&
+            !animeSaltScraper.matchesUrl(url) &&
+            !rareAnimesScraper.matchesUrl(url) &&
+            !unifiedMerger.isWatchAnimeWorldUrl(url) &&
+            !hiAnimeScraper.matchesUrl(url)
+    }
+
+    private fun recommendationKindKey(entry: EnrichedAnimeEntry): String {
+        return when {
+            isLiveActionEntry(entry) && entry.isMovie -> "movie"
+            isLiveActionEntry(entry) && !entry.isMovie -> "series"
+            else -> "anime"
+        }
+    }
+
     fun getSameGenreRecommendations(
         currentEntry: EnrichedAnimeEntry,
         limit: Int = 15
     ): Pair<List<String>, List<EnrichedAnimeEntry>> {
         val genres = currentEntry.meta?.genres.orEmpty().take(3)
         val lowerGenres = genres.map { it.lowercase(Locale.US) }.toSet()
+        val kindKey = recommendationKindKey(currentEntry)
         val currentFranchise = getAnimeFranchiseKey(currentEntry.item.rawTitle)
-        if (currentFranchise.isNotBlank()) {
-            recommendationsByAnimeCache[currentFranchise]?.let { cachedPair ->
+        val cacheKey = if (currentFranchise.isNotBlank()) "$kindKey|$currentFranchise" else ""
+        if (cacheKey.isNotBlank()) {
+            recommendationsByAnimeCache[cacheKey]?.let { cachedPair ->
                 if (cachedPair.second.size >= limit) return cachedPair
             }
         }
@@ -2510,19 +2539,29 @@ class AnimeHubRepository(
             if (currentFranchise.isNotBlank()) add(currentFranchise)
         }
 
-        // Combine AniList-verified JP 7.5+ official dub pool + verified entries from catalog cache
         val candidatePool = LinkedHashMap<String, EnrichedAnimeEntry>()
-        for (poolCand in metadataService.getOfficialDubAnimePool()) {
-            if (isJunkOrWesternCartoon(poolCand.cleanTitle, "")) continue
-            val fKey = getAnimeFranchiseKey(poolCand.cleanTitle)
-            if (fKey.isBlank() || fKey in seenFranchises) continue
-            candidatePool.putIfAbsent(fKey, buildEnrichedCardFromVerifiedCandidate(poolCand))
-        }
-        for (cached in enrichedCatalogCache.values) {
-            if (!isHighRatedVerifiedJapaneseAnime(cached)) continue
-            val fKey = getAnimeFranchiseKey(cached.item.rawTitle)
-            if (fKey.isBlank() || fKey in seenFranchises) continue
-            candidatePool.putIfAbsent(fKey, cached)
+        if (kindKey == "movie" || kindKey == "series") {
+            val wantMovie = kindKey == "movie"
+            for (cached in enrichedCatalogCache.values) {
+                if (!isLiveActionEntry(cached) || cached.isMovie != wantMovie) continue
+                val fKey = getAnimeFranchiseKey(cached.item.rawTitle)
+                if (fKey.isBlank() || fKey in seenFranchises) continue
+                candidatePool.putIfAbsent(fKey, cached)
+            }
+        } else {
+            // Combine AniList-verified JP 7.5+ official dub pool + verified anime entries from catalog cache
+            for (poolCand in metadataService.getOfficialDubAnimePool()) {
+                if (isJunkOrWesternCartoon(poolCand.cleanTitle, "")) continue
+                val fKey = getAnimeFranchiseKey(poolCand.cleanTitle)
+                if (fKey.isBlank() || fKey in seenFranchises) continue
+                candidatePool.putIfAbsent(fKey, buildEnrichedCardFromVerifiedCandidate(poolCand))
+            }
+            for (cached in enrichedCatalogCache.values) {
+                if (isLiveActionEntry(cached) || !isHighRatedVerifiedJapaneseAnime(cached)) continue
+                val fKey = getAnimeFranchiseKey(cached.item.rawTitle)
+                if (fKey.isBlank() || fKey in seenFranchises) continue
+                candidatePool.putIfAbsent(fKey, cached)
+            }
         }
 
         val titleHashSeed = currentEntry.cleanTitleText.hashCode()
@@ -2550,8 +2589,8 @@ class AnimeHubRepository(
             if (finalRecs.size >= limit) break
         }
         val resultPair = Pair(genres, finalRecs)
-        if (currentFranchise.isNotBlank() && finalRecs.size >= limit && genres.isNotEmpty()) {
-            recommendationsByAnimeCache[currentFranchise] = resultPair
+        if (cacheKey.isNotBlank() && finalRecs.size >= limit && genres.isNotEmpty()) {
+            recommendationsByAnimeCache[cacheKey] = resultPair
         }
         return resultPair
     }
@@ -2562,11 +2601,98 @@ class AnimeHubRepository(
     ): Pair<List<String>, List<EnrichedAnimeEntry>> = withContext(Dispatchers.IO) {
         val genres = currentEntry.meta?.genres.orEmpty().take(3)
         val lowerGenres = genres.map { it.lowercase(Locale.US) }.toSet()
+        val kindKey = recommendationKindKey(currentEntry)
         val currentFranchise = getAnimeFranchiseKey(currentEntry.item.rawTitle)
+        val cacheKey = if (currentFranchise.isNotBlank()) "$kindKey|$currentFranchise" else ""
         val seenFranchises = HashSet<String>().apply {
             if (currentFranchise.isNotBlank()) add(currentFranchise)
         }
         val titleHashSeed = currentEntry.cleanTitleText.hashCode()
+
+        // Strictly match Media Type: Movies -> Movies only, Web-Series -> Web-Series only (NEVER Anime!)
+        if (kindKey == "movie" || kindKey == "series") {
+            val wantMovie = kindKey == "movie"
+            val liveCandidates = LinkedHashMap<String, EnrichedAnimeEntry>()
+            for (cached in enrichedCatalogCache.values) {
+                if (!isLiveActionEntry(cached) || cached.isMovie != wantMovie) continue
+                val fKey = getAnimeFranchiseKey(cached.item.rawTitle)
+                if (fKey.isBlank() || fKey in seenFranchises) continue
+                liveCandidates.putIfAbsent(fKey, cached)
+            }
+
+            if (liveCandidates.size < limit) {
+                val queries = buildList {
+                    val g = genres.firstOrNull()?.takeIf { it.isNotBlank() }
+                    if (g != null) add(g)
+                    if (wantMovie) {
+                        add("Action")
+                        add("Marvel")
+                        add("Thriller")
+                    } else {
+                        add("Season")
+                        add("Drama")
+                        add("Crime")
+                    }
+                }.distinct().take(3)
+
+                val fetchedLists = queries.map { q ->
+                    async {
+                        val mb = withTimeoutOrNull(7000L) { movieBoxProvider.searchCatalogItems(q) }.orEmpty()
+                        val fk = withTimeoutOrNull(7000L) { fourKHdHubScraper.searchMoviesAndSeries(q) }.orEmpty()
+                        val hd = withTimeoutOrNull(7000L) { hdHub4uScraper.searchMoviesAndSeries(q) }.orEmpty()
+                        mb + fk + hd
+                    }
+                }.awaitAll().flatten()
+
+                for (rawItem in fetchedLists) {
+                    val itemIsMovie = rawItem.type.equals("MOVIE", ignoreCase = true)
+                    if (itemIsMovie != wantMovie) continue
+                    val fKey = getAnimeFranchiseKey(rawItem.title)
+                    if (fKey.isBlank() || fKey in seenFranchises) continue
+                    val catItem = AnimeCatalogItem(
+                        id = rawItem.id,
+                        rawTitle = rawItem.title,
+                        cleanTitle = com.movime.hub.model.cleanAnimeTitle(rawItem.title).ifBlank { rawItem.title },
+                        url = rawItem.url,
+                        posterUrl = rawItem.imageUrl,
+                        backdropUrl = rawItem.imageUrl,
+                        type = if (wantMovie) "MOVIE" else "SERIES",
+                        year = rawItem.year,
+                        availableLanguages = rawItem.availableLanguages,
+                        sourceName = when {
+                            MovieBoxProvider.isMovieBoxUrl(rawItem.url) -> MovieBoxProvider.SOURCE_NAME
+                            FourKHdHubScraper.is4kHdHubUrl(rawItem.url) -> FourKHdHubScraper.SOURCE_NAME
+                            else -> HDHub4uScraper.SOURCE_NAME
+                        }
+                    )
+                    liveCandidates.putIfAbsent(
+                        fKey,
+                        EnrichedAnimeEntry(
+                            item = catItem,
+                            meta = AnimeMeta(
+                                genres = genres.ifEmpty { listOf(if (wantMovie) "Movie" else "Web-Series") },
+                                year = rawItem.year
+                            ),
+                            displayCleanName = true
+                        )
+                    )
+                    if (liveCandidates.size >= limit * 2) break
+                }
+            }
+
+            val finalLiveRecs = liveCandidates.values.take(limit).map {
+                it.copy(
+                    item = it.item.copy(aspectRatio = "2:3", focusX = 50),
+                    displayCleanName = true
+                )
+            }
+            val resolvedGenres = genres.ifEmpty { listOf(if (wantMovie) "Movie" else "Web-Series") }
+            val resultPair = Pair(resolvedGenres, finalLiveRecs)
+            if (cacheKey.isNotBlank() && finalLiveRecs.isNotEmpty()) {
+                recommendationsByAnimeCache[cacheKey] = resultPair
+            }
+            return@withContext resultPair
+        }
 
         // Ensure the 85+ AniList-verified JP 7.5+ Official Hindi-Dub pool is prewarmed (in parallel with per-anime recs)
         val prewarmDeferred = async {
@@ -2639,7 +2765,7 @@ class AnimeHubRepository(
 
         // (C) Any additional AniList-verified JP 7.5+ official catalog entries already in cache
         for (cached in enrichedCatalogCache.values) {
-            if (!isHighRatedVerifiedJapaneseAnime(cached)) continue
+            if (isLiveActionEntry(cached) || !isHighRatedVerifiedJapaneseAnime(cached)) continue
             val fKey = getAnimeFranchiseKey(cached.item.rawTitle)
             if (fKey.isBlank() || fKey in seenFranchises) continue
             verifiedCandidates.putIfAbsent(fKey, cached)
@@ -2678,8 +2804,8 @@ class AnimeHubRepository(
             finalRecs.firstOrNull()?.meta?.genres.orEmpty().take(3)
         }
         val resultPair = Pair(resolvedGenres, finalRecs.take(limit))
-        if (currentFranchise.isNotBlank() && resultPair.second.isNotEmpty()) {
-            recommendationsByAnimeCache[currentFranchise] = resultPair
+        if (cacheKey.isNotBlank() && resultPair.second.isNotEmpty()) {
+            recommendationsByAnimeCache[cacheKey] = resultPair
         }
         resultPair
     }
