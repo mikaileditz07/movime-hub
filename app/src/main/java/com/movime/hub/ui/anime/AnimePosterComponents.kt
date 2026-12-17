@@ -373,6 +373,9 @@ fun AnimeHeroBannerCarousel(
             }
             val isPortraitFallback = slide.item.overrideBackdrop.isBlank() ||
                 slide.resolvedBackdrop == slide.resolvedPoster
+            val isZoomedOut = zoomScale < 0.99f
+            val useFitMode = isPortraitFallback || isZoomedOut
+            val effectiveScale = if (isZoomedOut) (0.65f + zoomScale * 0.35f) else zoomScale
 
             Box(
                 modifier = Modifier
@@ -385,7 +388,7 @@ fun AnimeHeroBannerCarousel(
             ) {
                 val heroImg = slide.resolvedBackdrop
                 if (heroImg.isNotBlank()) {
-                    if (isPortraitFallback) {
+                    if (useFitMode) {
                         OptimizedAsyncImage(
                             imageUrl = heroImg,
                             contentDescription = null,
@@ -394,20 +397,28 @@ fun AnimeHeroBannerCarousel(
                             maxDecodeSizePx = 400,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer { alpha = 0.25f }
+                                .graphicsLayer {
+                                    alpha = 0.28f
+                                    scaleX = 1.15f
+                                    scaleY = 1.15f
+                                }
                         )
                     }
                     OptimizedAsyncImage(
                         imageUrl = heroImg,
                         contentDescription = slide.cleanTitleText,
-                        contentScale = if (isPortraitFallback) ContentScale.Fit else ContentScale.Crop,
-                        alignment = if (isPortraitFallback) Alignment.CenterEnd else heroAlignment,
+                        contentScale = if (useFitMode) ContentScale.Fit else ContentScale.Crop,
+                        alignment = when {
+                            isPortraitFallback -> Alignment.CenterEnd
+                            isZoomedOut -> Alignment.Center
+                            else -> heroAlignment
+                        },
                         maxDecodeSizePx = 720,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                scaleX = zoomScale
-                                scaleY = zoomScale
+                                scaleX = effectiveScale
+                                scaleY = effectiveScale
                                 transformOrigin = TransformOrigin(clampedX / 100f, clampedY / 100f)
                             }
                     )
