@@ -294,6 +294,7 @@ object AnimeStreamResolver {
             lower.contains("advtpe") ||
             lower.contains("streamtape") ||
             lower.contains("hbplay.pages.dev") ||
+            lower.contains("play4u.pages.dev") ||
             lower.contains("r2.cloudflarestorage.com") ||
             lower.contains("r2.dev/")
     }

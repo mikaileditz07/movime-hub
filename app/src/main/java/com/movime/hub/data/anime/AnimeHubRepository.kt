@@ -22,7 +22,9 @@ import com.movime.hub.model.getAnimeFranchiseKey
 import com.movime.hub.model.isJunkOrWesternCartoon
 import com.movime.hub.model.isSafeHttpUrl
 import com.movime.hub.model.normalizeAnimeAspectRatio
+import com.movime.hub.model.parseAnimeBackdropZoom
 import com.movime.hub.model.parseAnimeFocusX
+import com.movime.hub.model.parseAnimeFocusY
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -83,7 +85,7 @@ class AnimeHubRepository(
             "https://gist.githubusercontent.com/mikaileditz07/$DEFAULT_CATALOG_GIST_ID/raw/$DEFAULT_GIST_FILENAME"
 
         private const val PREFS_NAME = "movime_hub_catalog_cache"
-        private const val KEY_HOME_FEED_JSON = "cached_home_feed_v11"
+        private const val KEY_HOME_FEED_JSON = "cached_home_feed_v12"
 
         private val UNHOSTED_HOME_TITLE_KEYS = emptySet<String>()
 
@@ -399,6 +401,14 @@ class AnimeHubRepository(
                         firstNonNullValue(sec, "focusX", "cropX", "horizontalAlign", "cropPosition", "align"),
                         50
                     )
+                    val focusY = parseAnimeFocusY(
+                        firstNonNullValue(sec, "focusY", "cropY", "verticalAlign", "bgPositionY"),
+                        50
+                    )
+                    val backdropZoom = parseAnimeBackdropZoom(
+                        firstNonNullValue(sec, "zoom", "backdropZoom", "coverZoom", "scale"),
+                        1.0f
+                    )
                     val itemsArr = sec.optJSONArray("items")
                         ?: sec.optJSONArray("anime")
                         ?: sec.optJSONArray("entries")
@@ -423,6 +433,8 @@ class AnimeHubRepository(
                             title = title,
                             cardRatio = ratio,
                             focusX = focusX,
+                            focusY = focusY,
+                            backdropZoom = backdropZoom,
                             rawItems = rawItems,
                             queries = queries
                         )
@@ -471,6 +483,10 @@ class AnimeHubRepository(
                         val ratio = firstNonBlankString(raw, "aspectRatio", "cardRatio", "ratio").orEmpty()
                         val focusRaw = firstNonNullValue(raw, "focusX", "cropX", "horizontalAlign", "cropPosition", "align")
                         val focusX = if (focusRaw != null) parseAnimeFocusX(focusRaw, 50) else null
+                        val focusYRaw = firstNonNullValue(raw, "focusY", "cropY", "verticalAlign", "bgPositionY")
+                        val focusY = if (focusYRaw != null) parseAnimeFocusY(focusYRaw, 50) else null
+                        val zoomRaw = firstNonNullValue(raw, "zoom", "backdropZoom", "coverZoom", "scale")
+                        val backdropZoom = if (zoomRaw != null) parseAnimeBackdropZoom(zoomRaw, 1.0f) else null
                         val anilistId = raw.optInt("anilistId", 0)
                         val year = firstNonBlankString(raw, "year", "seasonYear", "releaseYear").orEmpty()
                         val score = firstNonBlankString(raw, "score", "rating", "averageScore").orEmpty()
@@ -500,6 +516,8 @@ class AnimeHubRepository(
                                 backdropUrl = backdrop,
                                 aspectRatio = ratio,
                                 focusX = focusX,
+                                focusY = focusY,
+                                backdropZoom = backdropZoom,
                                 anilistId = anilistId,
                                 year = year,
                                 score = score,
@@ -612,6 +630,8 @@ class AnimeHubRepository(
                         put("title", cat.title)
                         put("cardRatio", cat.cardRatio)
                         put("focusX", cat.focusX)
+                        put("focusY", cat.focusY)
+                        put("backdropZoom", cat.backdropZoom.toDouble())
                         put("entries", JSONArray().apply {
                             cat.entries.forEach { put(serializeEnrichedEntry(it)) }
                         })
@@ -631,6 +651,8 @@ class AnimeHubRepository(
             put("overrideBackdrop", entry.item.overrideBackdrop)
             put("aspectRatio", entry.item.aspectRatio)
             put("focusX", entry.item.focusX)
+            put("focusY", entry.item.focusY)
+            put("backdropZoom", entry.item.backdropZoom.toDouble())
             put("sourceName", entry.item.sourceName)
             put("extraSourceUrls", JSONArray(entry.item.extraSourceUrls))
             put("availableLanguages", JSONArray(entry.item.availableLanguages))
@@ -677,6 +699,8 @@ class AnimeHubRepository(
                     if (cTitle.isBlank()) continue
                     val cRatio = normalizeAnimeAspectRatio(cObj.optString("cardRatio", "2:3"), "2:3")
                     val cFocus = cObj.optInt("focusX", 50).coerceIn(0, 100)
+                    val cFocusY = cObj.optInt("focusY", 50).coerceIn(0, 100)
+                    val cZoom = cObj.optDouble("backdropZoom", 1.0).toFloat().coerceIn(1.0f, 2.5f)
                     val entriesArr = cObj.optJSONArray("entries")
                     val entries = buildList {
                         if (entriesArr != null) {
@@ -694,6 +718,8 @@ class AnimeHubRepository(
                                 title = cTitle,
                                 cardRatio = cRatio,
                                 focusX = cFocus,
+                                focusY = cFocusY,
+                                backdropZoom = cZoom,
                                 entries = entries
                             )
                         )
@@ -762,6 +788,8 @@ class AnimeHubRepository(
             overrideBackdrop = obj.optString("overrideBackdrop", ""),
             aspectRatio = normalizeAnimeAspectRatio(obj.optString("aspectRatio", "2:3"), "2:3"),
             focusX = obj.optInt("focusX", 50).coerceIn(0, 100),
+            focusY = obj.optInt("focusY", 50).coerceIn(0, 100),
+            backdropZoom = obj.optDouble("backdropZoom", 1.0).toFloat().coerceIn(1.0f, 2.5f),
             sourceName = obj.optString("sourceName", ""),
             extraSourceUrls = extras,
             availableLanguages = langs
@@ -923,7 +951,7 @@ class AnimeHubRepository(
         if (cat.rawItems.isNotEmpty()) {
             val adminLimit = maxOf(maxItems, 40)
             val resolvedAdmin = cat.rawItems.take(adminLimit).map { rawIt ->
-                async { resolveGistEntryToPlayable(rawIt, cat.cardRatio, cat.focusX) }
+                async { resolveGistEntryToPlayable(rawIt, cat.cardRatio, cat.focusX, cat.focusY, cat.backdropZoom) }
             }.awaitAll().filterNotNull()
 
             val dedupedAdmin = mutableListOf<EnrichedAnimeEntry>()
@@ -970,11 +998,20 @@ class AnimeHubRepository(
         val queries = validQueries.ifEmpty {
             fallbackQueriesForEmptyGistCategory(cat.title, categoryIndex)
         }.take(maxItems)
+        val catLower = cat.title.lowercase(Locale.US)
+        val isMovieCategory = catLower.contains("marvel") || catLower.contains("peak movie") ||
+            catLower.contains("bollywood") || catLower.contains("hollywood")
+        val isSeriesCategory = catLower.contains("webseries") || catLower.contains("web series") ||
+            catLower.contains("web-series")
         val rawItems = queries.map { q ->
             AnimeCatalogItem(
                 rawTitle = q,
                 aspectRatio = cat.cardRatio,
-                focusX = cat.focusX
+                focusX = cat.focusX,
+                focusY = cat.focusY,
+                backdropZoom = cat.backdropZoom,
+                isMovieHint = isMovieCategory,
+                isSeriesHint = isSeriesCategory
             )
         }
         return enrichItems(
@@ -1054,7 +1091,9 @@ class AnimeHubRepository(
     private suspend fun resolveGistEntryToPlayable(
         rawObj: GistRawAnimeEntry,
         fallbackRatio: String = "2:3",
-        fallbackFocusX: Int = 50
+        fallbackFocusX: Int = 50,
+        fallbackFocusY: Int = 50,
+        fallbackZoom: Float = 1.0f
     ): EnrichedAnimeEntry? {
         val title = rawObj.title.trim()
         val effectiveQuery = rawObj.query.trim().ifBlank { title }
@@ -1065,10 +1104,12 @@ class AnimeHubRepository(
         val overrideBackdrop = rawObj.backdropUrl.trim()
         val aspectRatio = normalizeAnimeAspectRatio(rawObj.aspectRatio, fallbackRatio)
         val focusX = rawObj.focusX?.coerceIn(0, 100) ?: fallbackFocusX
+        val focusY = rawObj.focusY?.coerceIn(0, 100) ?: fallbackFocusY
+        val backdropZoom = rawObj.backdropZoom?.coerceIn(1.0f, 2.5f) ?: fallbackZoom
         val isExplicitMovie = rawObj.format.equals("MOVIE", ignoreCase = true) ||
             rawObj.format.contains("movie", ignoreCase = true)
 
-        val cacheKey = "${sourceUrl.ifBlank { effectiveQuery }}__${aspectRatio}__${focusX}"
+        val cacheKey = "${sourceUrl.ifBlank { effectiveQuery }}__${aspectRatio}__${focusX}__${focusY}__${backdropZoom}"
         enrichedCatalogCache[cacheKey]?.let { cached ->
             if (cached.posterUrl.isNotBlank() && explicitAdminPoster.isBlank() && overrideBackdrop.isBlank()) {
                 return cached
@@ -1082,6 +1123,8 @@ class AnimeHubRepository(
             overrideBackdrop = overrideBackdrop,
             aspectRatio = aspectRatio,
             focusX = focusX,
+            focusY = focusY,
+            backdropZoom = backdropZoom,
             isMovieHint = isExplicitMovie
         )
 
@@ -1134,16 +1177,27 @@ class AnimeHubRepository(
 
         var resolvedPoster = metaRes.posterUrl
         var resolvedSourceUrl = sourceUrl
-        var resolvedSourceName = if (hdHub4uScraper.matchesUrl(resolvedSourceUrl)) HDHub4uScraper.SOURCE_NAME else ""
+        var resolvedSourceName = when {
+            MovieBoxProvider.isMovieBoxUrl(resolvedSourceUrl) -> MovieBoxProvider.SOURCE_NAME
+            hdHub4uScraper.matchesUrl(resolvedSourceUrl) -> HDHub4uScraper.SOURCE_NAME
+            else -> ""
+        }
         val isSeriesHint = rawObj.format.equals("SERIES", ignoreCase = true) ||
             rawObj.format.equals("WEBSERIES", ignoreCase = true)
         if (resolvedPoster.isBlank() || (resolvedSourceUrl.isBlank() && rawObj.isMovieOrSeriesHint)) {
-            val hdhubMatch = if (rawObj.isMovieOrSeriesHint) {
+            val mbMatch = if (rawObj.isMovieOrSeriesHint) {
+                withTimeoutOrNull(5500L) {
+                    movieBoxProvider.searchCatalogItems(effectiveQuery).firstOrNull {
+                        UnifiedAnimeMerger.computeTitleMatchScore(effectiveQuery, it.title) >= 70
+                    }
+                }
+            } else null
+            val hdhubMatch = if (mbMatch == null && rawObj.isMovieOrSeriesHint) {
                 withTimeoutOrNull(4500L) {
                     hdHub4uScraper.searchMoviesAndSeries(effectiveQuery).firstOrNull()
                 }
             } else null
-            val scraperMatch = hdhubMatch ?: withTimeoutOrNull(4500L) {
+            val scraperMatch = mbMatch ?: hdhubMatch ?: withTimeoutOrNull(4500L) {
                 unifiedMerger.findBestPlayableByTitle(effectiveQuery)
             } ?: if (!rawObj.isMovieOrSeriesHint) {
                 withTimeoutOrNull(3500L) { hdHub4uScraper.searchMoviesAndSeries(effectiveQuery).firstOrNull() }
@@ -1152,8 +1206,10 @@ class AnimeHubRepository(
                 if (resolvedPoster.isBlank()) resolvedPoster = scraperMatch.imageUrl
                 if (resolvedSourceUrl.isBlank()) {
                     resolvedSourceUrl = scraperMatch.url
-                    if (hdHub4uScraper.matchesUrl(resolvedSourceUrl)) {
-                        resolvedSourceName = HDHub4uScraper.SOURCE_NAME
+                    resolvedSourceName = when {
+                        MovieBoxProvider.isMovieBoxUrl(resolvedSourceUrl) -> MovieBoxProvider.SOURCE_NAME
+                        hdHub4uScraper.matchesUrl(resolvedSourceUrl) -> HDHub4uScraper.SOURCE_NAME
+                        else -> resolvedSourceName
                     }
                 }
             }
@@ -1205,12 +1261,25 @@ class AnimeHubRepository(
                 var resolvedPoster = metaRes?.posterUrl?.ifBlank { item.sitePoster } ?: item.sitePoster
                 var resolvedUrl = item.url
                 var resolvedExtras = item.extraSourceUrls
-                if (resolvedPoster.isBlank()) {
+                var resolvedSourceName = item.sourceName
+                if (item.isMovieHint || item.isSeriesHint) {
+                    val mbCatMatch = withTimeoutOrNull(6500L) {
+                        movieBoxProvider.searchCatalogItems(item.rawTitle).firstOrNull {
+                            UnifiedAnimeMerger.computeTitleMatchScore(item.rawTitle, it.title) >= 70
+                        }
+                    }
+                    if (mbCatMatch != null) {
+                        resolvedPoster = mbCatMatch.imageUrl.ifBlank { resolvedPoster }
+                        resolvedUrl = mbCatMatch.url
+                        resolvedSourceName = MovieBoxProvider.SOURCE_NAME
+                    }
+                }
+                if (resolvedPoster.isBlank() || (resolvedUrl.isBlank() && !item.isMovieHint && !item.isSeriesHint)) {
                     val scraperMatch = withTimeoutOrNull(4500L) {
                         unifiedMerger.findBestPlayableByTitle(item.rawTitle)
                     }
                     if (scraperMatch != null) {
-                        resolvedPoster = scraperMatch.imageUrl
+                        if (resolvedPoster.isBlank()) resolvedPoster = scraperMatch.imageUrl
                         if (resolvedUrl.isBlank()) {
                             resolvedUrl = scraperMatch.url
                             resolvedExtras = scraperMatch.extraSourceUrls
@@ -1220,6 +1289,7 @@ class AnimeHubRepository(
                 val updatedItem = item.copy(
                     url = resolvedUrl,
                     sitePoster = item.sitePoster.ifBlank { resolvedPoster },
+                    sourceName = resolvedSourceName.ifBlank { item.sourceName },
                     extraSourceUrls = resolvedExtras,
                     aspectRatio = ratio,
                     focusX = focus
@@ -1275,7 +1345,7 @@ class AnimeHubRepository(
                 Triple(item, HDHub4uScraper.SOURCE_NAME, s)
             }
             val scoredMovieBox = movieBoxItems.map { item ->
-                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 2
+                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 6
                 Triple(item, MovieBoxProvider.SOURCE_NAME, s)
             }
             addAll((scoredMovieBox + scoredMovies + scoredAnime).sortedByDescending { it.third }.map { it.first to it.second })
@@ -1676,10 +1746,21 @@ class AnimeHubRepository(
             }
 
             if (queryTitle.isNotBlank()) {
-                val mbRescue = withTimeoutOrNull(14000L) {
-                    val cand = movieBoxProvider.searchCatalogItems(queryTitle).firstOrNull {
-                        UnifiedAnimeMerger.computeTitleMatchScore(queryTitle, it.title) >= 75
-                    } ?: return@withTimeoutOrNull emptyList()
+                val cleanMbQuery = com.movime.hub.model.cleanAnimeTitle(
+                    queryTitle.substringBefore("(").substringBefore("[").substringBefore("|")
+                ).ifBlank {
+                    queryTitle.substringBefore("(").substringBefore("[").trim()
+                }
+                val mbRescue = withTimeoutOrNull(15000L) {
+                    val mbResults = movieBoxProvider.searchCatalogItems(cleanMbQuery).ifEmpty {
+                        val shortQ = cleanMbQuery.split(" ").filter { it.isNotBlank() }.take(3).joinToString(" ")
+                        if (shortQ.isNotBlank() && shortQ != cleanMbQuery) {
+                            movieBoxProvider.searchCatalogItems(shortQ)
+                        } else emptyList()
+                    }
+                    val cand = mbResults.firstOrNull {
+                        UnifiedAnimeMerger.computeTitleMatchScore(cleanMbQuery, it.title) >= 68
+                    } ?: mbResults.firstOrNull() ?: return@withTimeoutOrNull emptyList()
                     val mbDetails = movieBoxProvider.fetchAnimeSaltDetails(cand.url) ?: return@withTimeoutOrNull emptyList()
                     val epUrl = if (mbDetails.type.equals("MOVIE", ignoreCase = true)) {
                         mbDetails.episodes.firstOrNull()?.url.orEmpty()

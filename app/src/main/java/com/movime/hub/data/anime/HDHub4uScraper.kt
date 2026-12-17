@@ -83,6 +83,7 @@ class HDHub4uScraper(
                 l.contains("advtpe") ||
                 l.contains("streamtape") ||
                 l.contains("hbplay.pages.dev") ||
+                l.contains("play4u.pages.dev") ||
                 l.contains("r2.cloudflarestorage.com") ||
                 l.contains("r2.dev/") ||
                 AnimeStreamResolver.isDirectVideoStreamUrl(l)
@@ -332,7 +333,7 @@ class HDHub4uScraper(
             referer: String
         ): AnimeStream? {
             val l = url.lowercase(Locale.US)
-            if (l.contains("hbplay.pages.dev") && l.contains("u=")) {
+            if ((l.contains("hbplay.pages.dev") || l.contains("play4u.pages.dev")) && l.contains("u=")) {
                 val decoded = runCatching {
                     val b64 = Uri.parse(url).getQueryParameter("u").orEmpty()
                     decodeBase64Safe(b64)
@@ -584,8 +585,8 @@ class HDHub4uScraper(
                     return it to finalUrl.ifBlank { currentUrl }
                 }
 
-                // hbplay.pages.dev/?u=<base64_mkv>
-                links.firstOrNull { it.contains("hbplay.pages.dev", true) && it.contains("u=") }?.let { hb ->
+                // hbplay.pages.dev / play4u.pages.dev/?u=<base64_mkv>
+                links.firstOrNull { (it.contains("hbplay.pages.dev", true) || it.contains("play4u.pages.dev", true)) && it.contains("u=") }?.let { hb ->
                     val uParam = runCatching { Uri.parse(hb).getQueryParameter("u").orEmpty() }.getOrDefault("")
                     val decoded = decodeBase64Safe(uParam)
                     if (isSafeHttpUrl(decoded)) {
