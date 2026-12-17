@@ -559,7 +559,8 @@ fun AnimePlayerStage(
                 headers = headers,
                 referer = explicitRef,
                 isHls = activeStream.kind == AnimeStreamKind.HLS,
-                embeddedAudioLanguages = activeStream.langs
+                embeddedAudioLanguages = activeStream.langs,
+                qualityVariants = activeStream.qualityVariants
             )
         } else {
             null
@@ -910,7 +911,18 @@ private fun LumiNativeProVideoPlayer(
         }
     }
 
-    val exoPlayer = remember(stream.offlineDownloadId, stream.url) {
+    var selectedVariant by remember(stream.url, stream.offlineDownloadId) {
+        mutableStateOf<com.movime.hub.model.AnimeStreamQualityVariant?>(null)
+    }
+    var pendingVariantSeekMs by remember(stream.url, stream.offlineDownloadId) {
+        mutableLongStateOf(-1L)
+    }
+
+    val activePlayUrl = selectedVariant?.url ?: stream.url
+    val activePlayHeaders = selectedVariant?.headers?.ifEmpty { stream.headers } ?: stream.headers
+    val activePlayIsHls = selectedVariant?.isHls ?: stream.isHls
+
+    val exoPlayer = remember(stream.offlineDownloadId, activePlayUrl) {
         val downloadController = com.movime.hub.data.anime.AnimeDownloadController.getInstance(context)
         val offlineMediaItem = if (stream.offlineDownloadId.isNotBlank()) {
             downloadController.getCompletedMediaItem(stream.offlineDownloadId)
@@ -926,12 +938,12 @@ private fun LumiNativeProVideoPlayer(
             mediaItem = offlineMediaItem
         } else {
             val mergedHeaders = buildMap {
-                putAll(stream.headers)
+                putAll(activePlayHeaders)
                 val cookieMgr = runCatching { CookieManager.getInstance() }.getOrNull()
                 if (cookieMgr != null && !containsKey("Cookie")) {
-                    val streamCookie = runCatching { cookieMgr.getCookie(stream.url) }.getOrNull().orEmpty()
+                    val streamCookie = runCatching { cookieMgr.getCookie(activePlayUrl) }.getOrNull().orEmpty()
                     val sameHostAsRef = runCatching {
-                        val sHost = Uri.parse(stream.url).host.orEmpty()
+                        val sHost = Uri.parse(activePlayUrl).host.orEmpty()
                         val rHost = Uri.parse(stream.referer).host.orEmpty()
                         sHost.isNotBlank() && sHost.equals(rHost, ignoreCase = true)
                     }.getOrDefault(false)
@@ -952,10 +964,10 @@ private fun LumiNativeProVideoPlayer(
                 defaultHeaders = requestProps
             )
 
-            val lowerUrl = stream.url.lowercase(Locale.US)
-            val isDashUrl = com.movime.hub.data.moviebox.MovieBoxAdapt.isDashUrl(stream.url)
+            val lowerUrl = activePlayUrl.lowercase(Locale.US)
+            val isDashUrl = com.movime.hub.data.moviebox.MovieBoxAdapt.isDashUrl(activePlayUrl)
             val isHlsUrl = !isDashUrl && (
-                stream.isHls ||
+                activePlayIsHls ||
                     lowerUrl.contains(".m3u8") ||
                     lowerUrl.contains("m3u8") ||
                     lowerUrl.contains("master.txt") ||
@@ -964,7 +976,7 @@ private fun LumiNativeProVideoPlayer(
                 )
 
             mediaItem = MediaItem.Builder()
-                .setUri(Uri.parse(stream.url))
+                .setUri(Uri.parse(activePlayUrl))
                 .apply {
                     when {
                         isDashUrl -> setMimeType(androidx.media3.common.MimeTypes.APPLICATION_MPD)
@@ -1208,8 +1220,41 @@ private fun LumiNativeProVideoPlayer(
         }
     }
 
-    val activeQualityButtonText = remember(videoQualities, isAutoQualitySelected) {
-        if (!isAutoQualitySelected) {
+    LaunchedEffect(preferredAudioLanguage, stream.url) {
+        val pref = preferredAudioLanguage?.trim().orEmpty()
+        if (pref.isNotBlank() && stream.qualityVariants.isNotEmpty()) {
+            val matching = stream.qualityVariants.filter {
+                it.language.equals(pref, ignoreCase = true) ||
+                    it.language.contains(pref, ignoreCase = true) ||
+                    pref.contains(it.language, ignoreCase = true)
+            }
+            if (matching.isNotEmpty()) {
+                val curLabel = selectedVariant?.label
+                val target = matching.firstOrNull { curLabel != null && it.label.equals(curLabel, ignoreCase = true) }
+                    ?: matching.first()
+                if (target.url != activePlayUrl) {
+                    val pos = exoPlayer.currentPosition
+                    if (pos > 1000L) pendingVariantSeekMs = pos
+                    selectedVariant = target
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(exoPlayer) {
+        if (pendingVariantSeekMs > 0L) {
+            exoPlayer.seekTo(pendingVariantSeekMs)
+            pendingVariantSeekMs = -1L
+        }
+    }
+
+    val activeQualityButtonText = remember(videoQualities, isAutoQualitySelected, selectedVariant, stream.qualityVariants) {
+        if (stream.qualityVariants.isNotEmpty()) {
+            selectedVariant?.label
+                ?: stream.qualityVariants.firstOrNull { it.url == activePlayUrl }?.label
+                ?: stream.qualityVariants.firstOrNull()?.label
+                ?: "Auto"
+        } else if (!isAutoQualitySelected) {
             videoQualities.firstOrNull { it.isSelected }?.label
                 ?: videoQualities.firstOrNull()?.label
                 ?: "Auto"
@@ -1364,20 +1409,25 @@ private fun LumiNativeProVideoPlayer(
     ) {
         AndroidView(
             factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    this.resizeMode = resizeMode
-                    keepScreenOn = true
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
+                (android.view.LayoutInflater.from(ctx)
+                    .inflate(com.movime.hub.R.layout.movime_player_view, null, false) as PlayerView)
+                    .apply {
+                        player = exoPlayer
+                        useController = false
+                        this.resizeMode = resizeMode
+                        keepScreenOn = true
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
             },
             update = { view ->
                 view.player = exoPlayer
-                view.resizeMode = resizeMode
+                if (view.resizeMode != resizeMode) {
+                    view.resizeMode = resizeMode
+                    view.requestLayout()
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -2177,7 +2227,61 @@ private fun LumiNativeProVideoPlayer(
                         }
                     }
 
-                    videoQualities.forEach { q ->
+                    val activeVariantPool = remember(stream.qualityVariants, selectedVariant, preferredAudioLanguage) {
+                        if (stream.qualityVariants.isEmpty()) {
+                            emptyList()
+                        } else {
+                            val activeLang = selectedVariant?.language
+                                ?: preferredAudioLanguage?.trim()?.takeIf { it.isNotBlank() }
+                                ?: stream.qualityVariants.firstOrNull { it.url == activePlayUrl }?.language
+                            val langMatches = if (!activeLang.isNullOrBlank()) {
+                                stream.qualityVariants.filter {
+                                    it.language.equals(activeLang, ignoreCase = true) ||
+                                        it.language.contains(activeLang, ignoreCase = true)
+                                }
+                            } else emptyList()
+                            (if (langMatches.isNotEmpty()) langMatches else stream.qualityVariants)
+                                .distinctBy { it.label.uppercase(Locale.US) }
+                        }
+                    }
+
+                    if (activeVariantPool.isNotEmpty()) {
+                        activeVariantPool.forEach { variant ->
+                            val isVSelected = variant.url == activePlayUrl ||
+                                (selectedVariant == null && variant.url == stream.url)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        if (variant.url != activePlayUrl) {
+                                            val pos = exoPlayer.currentPosition
+                                            if (pos > 1000L) pendingVariantSeekMs = pos
+                                            selectedVariant = variant
+                                        }
+                                        showQualityDialog = false
+                                    }
+                                    .padding(vertical = 12.dp, horizontal = 8.dp)
+                            ) {
+                                Text(
+                                    text = variant.label,
+                                    color = if (isVSelected) AnimeEmerald else Color.White.copy(alpha = 0.88f),
+                                    fontSize = 15.sp,
+                                    fontWeight = if (isVSelected) FontWeight.ExtraBold else FontWeight.SemiBold
+                                )
+                                if (isVSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Selected",
+                                        tint = AnimeEmerald,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else videoQualities.forEach { q ->
                         val isQSelected = !isAutoQualitySelected && q.isSelected
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

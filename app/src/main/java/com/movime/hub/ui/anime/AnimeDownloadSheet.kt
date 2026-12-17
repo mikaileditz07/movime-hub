@@ -168,7 +168,6 @@ fun AnimeDownloadBottomSheet(
     } else {
         ""
     }
-    val totalSelectedBytes = perEpisodeBytes * selectedEpNumbers.size.toLong()
 
     val seasonEpisodes = remember(detailState.seasonsMap, selectedSeasonNum, isMovie) {
         if (isMovie) {
@@ -180,6 +179,35 @@ fun AnimeDownloadBottomSheet(
         } else {
             detailState.seasonsMap[selectedSeasonNum]?.episodes.orEmpty().sortedBy { it.epNum }
         }
+    }
+
+    var perEpisodeSizes by remember(animeId, selectedSeasonNum) {
+        mutableStateOf<Map<Int, Map<AnimeDownloadQuality, Long>>>(emptyMap())
+    }
+    LaunchedEffect(animeId, selectedSeasonNum, seasonEpisodes) {
+        if (seasonEpisodes.isEmpty()) return@LaunchedEffect
+        val preResolved = if (
+            selectedSeasonNum == detailState.playingSeasonNum &&
+            detailState.playingEpIndex in detailState.playingEpisodes.indices &&
+            detailState.streams.isNotEmpty()
+        ) {
+            mapOf(detailState.playingEpisodes[detailState.playingEpIndex].epNum to detailState.streams)
+        } else emptyMap()
+        val probed = downloadController.fetchPerEpisodeSizes(
+            episodes = seasonEpisodes,
+            cleanTitle = detailState.cleanTitle.ifBlank { entry.cleanTitleText },
+            seasonNumber = selectedSeasonNum,
+            isMovie = isMovie,
+            preResolvedByEpNum = preResolved,
+            knownDurationMs = detailState.currentPlaybackDurationMs
+        )
+        if (probed.isNotEmpty()) {
+            perEpisodeSizes = probed
+        }
+    }
+
+    val totalSelectedBytes = selectedEpNumbers.sumOf { epNum ->
+        perEpisodeSizes[epNum]?.get(selectedQuality) ?: perEpisodeBytes
     }
 
     // Pre-select the movie by default if not already downloaded
@@ -670,9 +698,15 @@ fun AnimeDownloadBottomSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (!isCompleted && !isInQueue && perEpisodeSizeLabel.isNotBlank()) {
+                            val epMeasuredBytes = perEpisodeSizes[ep.epNum]?.get(selectedQuality)
+                            val rowSizeText = if (epMeasuredBytes != null && epMeasuredBytes > 0L) {
+                                formatBytesHuman(epMeasuredBytes)
+                            } else {
+                                perEpisodeSizeLabel
+                            }
+                            if (!isCompleted && !isInQueue && rowSizeText.isNotBlank()) {
                                 Text(
-                                    text = perEpisodeSizeLabel,
+                                    text = rowSizeText,
                                     color = if (isChecked) Color.White else AnimeTextSecondary,
                                     fontSize = 11.5.sp,
                                     fontWeight = if (isChecked) FontWeight.Bold else FontWeight.Medium,
