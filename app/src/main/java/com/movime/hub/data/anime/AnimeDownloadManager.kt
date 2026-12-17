@@ -98,11 +98,11 @@ class AnimeDownloadController private constructor(private val appContext: Contex
         databaseProvider,
         downloadCache,
         upstreamDataSourceFactory,
-        Executors.newFixedThreadPool(4)
+        Executors.newFixedThreadPool(6)
     ).apply {
-        // Confirmed in Phase 1: Download 2 episodes at once on Wi-Fi or Mobile Data
-        maxParallelDownloads = 2
-        minRetryCount = 2
+        // Download up to 3 episodes/segments concurrently with 5 retries for 5G stability
+        maxParallelDownloads = 3
+        minRetryCount = 5
         val wifiOnly = runCatching {
             AppSettingsRepository.getInstance(appContext).settings.value.wifiOnlyDownloads
         }.getOrDefault(false)
@@ -561,14 +561,15 @@ class AnimeDownloadController private constructor(private val appContext: Contex
 
     private fun pickBestDirectStream(streams: List<AnimeStream>, preferredAudio: String): AnimeStream? {
         if (streams.isEmpty()) return null
+        val fullStreams = streams.filterNot { it.url.contains("/preview/", ignoreCase = true) }.ifEmpty { streams }
         val pref = preferredAudio.trim()
         if (pref.isNotBlank() && !pref.equals("Multi", ignoreCase = true) && !pref.equals("Auto", ignoreCase = true)) {
-            streams.firstOrNull { st ->
+            fullStreams.firstOrNull { st ->
                 st.langs.any { it.equals(pref, ignoreCase = true) || it.contains(pref, ignoreCase = true) } ||
                     st.label.contains(pref, ignoreCase = true)
             }?.let { return it }
         }
-        return streams.firstOrNull { it.kind == AnimeStreamKind.HLS } ?: streams.first()
+        return fullStreams.firstOrNull { it.kind == AnimeStreamKind.HLS } ?: fullStreams.first()
     }
 
     private suspend fun tryResolveFromEmbedFallback(

@@ -24,11 +24,11 @@ import java.util.concurrent.ConcurrentHashMap
  */
 @OptIn(UnstableApi::class)
 class AnimeIpv4DownloadDataSource(
-    private val client: OkHttpClient = AnimeStreamResolver.ipv4StreamHttpClient
+    private val client: OkHttpClient = AnimeStreamResolver.ipv4DownloadHttpClient
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     class Factory(
-        private val client: OkHttpClient = AnimeStreamResolver.ipv4StreamHttpClient
+        private val client: OkHttpClient = AnimeStreamResolver.ipv4DownloadHttpClient
     ) : DataSource.Factory {
         override fun createDataSource(): DataSource = AnimeIpv4DownloadDataSource(client)
     }
@@ -141,13 +141,16 @@ class AnimeIpv4DownloadDataSource(
                     reqBuilder.header("Range", rangeValue)
                 }
                 val resp = client.newCall(reqBuilder.build()).execute()
-                if ((resp.code == 403 || resp.code == 401) && idx < profiles.lastIndex) {
+                if ((resp.code == 403 || resp.code == 401 || resp.code == 428 || resp.code == 429) && idx < profiles.lastIndex) {
                     resp.close()
                     continue
                 }
                 lastResponse = resp
                 break
             } catch (e: IOException) {
+                if (idx == 0) {
+                    runCatching { AnimeStreamResolver.refreshHostViaDoh(targetUrl) }
+                }
                 if (idx == profiles.lastIndex) {
                     throw HttpDataSource.HttpDataSourceException.createForIOException(
                         e,

@@ -254,6 +254,26 @@ object AnimeStreamResolver {
             .build()
     }
 
+    /**
+     * Dedicated high-throughput IPv4-only OkHttpClient for offline Media3 downloads with
+     * generous 45s read timeout, expanded ConnectionPool (16 connections), and 16 per-host
+     * concurrent segment slots so large MP4/HLS downloads never stall or drop near completion.
+     */
+    val ipv4DownloadHttpClient: OkHttpClient by lazy {
+        val dlDispatcher = okhttp3.Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        }
+        ipv4HttpClient.newBuilder()
+            .dispatcher(dlDispatcher)
+            .connectionPool(okhttp3.ConnectionPool(16, 2, TimeUnit.MINUTES))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
     private val NON_STREAMABLE_OR_BLOCKED_HOSTS = listOf(
         "vikingfile.", "gdflix.", "filepress.", "gdtot.", "hubcloud.",
         "katdrive.", "driveleech.", "driveseed.", "pixeldrain.", "mega.nz",
