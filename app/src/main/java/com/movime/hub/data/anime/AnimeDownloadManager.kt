@@ -33,6 +33,10 @@ import com.movime.hub.model.EnrichedAnimeEntry
 import com.movime.hub.model.buildAnimeDownloadId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -395,6 +399,47 @@ class AnimeDownloadController private constructor(private val appContext: Contex
         }
 
         refined to true
+    }
+
+    /**
+     * Probes real per-episode file sizes (in bytes) across qualities for the download sheet
+     * so each episode row reflects its own actual stream size rather than duplicating one value.
+     */
+    suspend fun fetchPerEpisodeSizes(
+        episodes: List<AnimeEpisode>,
+        cleanTitle: String,
+        seasonNumber: Int,
+        isMovie: Boolean,
+        preResolvedByEpNum: Map<Int, List<AnimeStream>> = emptyMap(),
+        knownDurationMs: Long = 0L
+    ): Map<Int, Map<AnimeDownloadQuality, Long>> = withContext(Dispatchers.IO) {
+        if (episodes.isEmpty()) return@withContext emptyMap()
+        val repo = AnimeHubRepository.getInstance(appContext)
+        coroutineScope {
+            episodes.take(12).map { ep ->
+                async {
+                    withTimeoutOrNull(5000L) {
+                        val pre = preResolvedByEpNum[ep.epNum].orEmpty()
+                        val epStreams = pre.ifEmpty {
+                            repo.resolveEpisodeStreams(
+                                episode = ep,
+                                cleanTitle = cleanTitle,
+                                seasonNumber = seasonNumber,
+                                isMovie = isMovie
+                            ).streams
+                        }
+                        if (epStreams.isNotEmpty()) {
+                            val (sizes, measured) = fetchRealQualityByteSizes(
+                                streams = epStreams,
+                                isMovie = isMovie,
+                                knownDurationMs = knownDurationMs
+                            )
+                            if (measured) ep.epNum to sizes else null
+                        } else null
+                    }
+                }
+            }.awaitAll().filterNotNull().toMap()
+        }
     }
 
     /**

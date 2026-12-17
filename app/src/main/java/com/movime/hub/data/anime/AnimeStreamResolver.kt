@@ -32,7 +32,8 @@ data class SniffedVideoStream(
     val referer: String = headers["Referer"].orEmpty(),
     val isHls: Boolean = true,
     val embeddedAudioLanguages: List<String> = emptyList(),
-    val offlineDownloadId: String = ""
+    val offlineDownloadId: String = "",
+    val qualityVariants: List<com.movime.hub.model.AnimeStreamQualityVariant> = emptyList()
 )
 
 data class RareResolvedMedia(
