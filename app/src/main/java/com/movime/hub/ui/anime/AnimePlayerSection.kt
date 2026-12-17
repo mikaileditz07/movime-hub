@@ -351,7 +351,7 @@ private class Ipv4OkHttpDataSource(
                 }
 
                 val resp = client.newCall(reqBuilder.build()).execute()
-                if ((resp.code == 403 || resp.code == 401) && idx < profiles.lastIndex) {
+                if ((resp.code == 403 || resp.code == 401 || resp.code == 428 || resp.code == 429) && idx < profiles.lastIndex) {
                     resp.close()
                     continue
                 }
