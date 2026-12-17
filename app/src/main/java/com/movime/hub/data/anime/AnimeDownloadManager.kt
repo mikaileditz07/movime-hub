@@ -310,16 +310,19 @@ class AnimeDownloadController private constructor(private val appContext: Contex
         }
 
         val lowerUrl = target.url.lowercase(Locale.US)
-        val isHls = target.kind == AnimeStreamKind.HLS ||
-            lowerUrl.contains(".m3u8") ||
-            lowerUrl.contains("m3u8") ||
-            lowerUrl.contains("master.txt") ||
-            lowerUrl.contains("/hls/") ||
-            lowerUrl.contains("/manifest")
+        val isDash = com.movime.hub.data.moviebox.MovieBoxAdapt.isDashUrl(target.url)
+        val isHls = !isDash && (
+            target.kind == AnimeStreamKind.HLS ||
+                lowerUrl.contains(".m3u8") ||
+                lowerUrl.contains("m3u8") ||
+                lowerUrl.contains("master.txt") ||
+                lowerUrl.contains("/hls/") ||
+                lowerUrl.contains("/manifest")
+            )
 
         val headers = buildStreamHeaders(target)
 
-        if (!isHls) {
+        if (!isHls && !isDash) {
             val headLen = runCatching {
                 val reqBuilder = okhttp3.Request.Builder().url(target.url).head()
                 headers.forEach { (k, v) -> if (v.isNotBlank()) reqBuilder.header(k, v) }
@@ -503,13 +506,20 @@ class AnimeDownloadController private constructor(private val appContext: Contex
             AnimeIpv4DownloadDataSource.registerHeaders(chosenStream.url, headers)
 
             val lowerUrl = chosenStream.url.lowercase(Locale.US)
-            val isHls = chosenStream.kind == AnimeStreamKind.HLS ||
-                lowerUrl.contains(".m3u8") ||
-                lowerUrl.contains("m3u8") ||
-                lowerUrl.contains("master.txt") ||
-                lowerUrl.contains("/hls/") ||
-                lowerUrl.contains("/manifest")
-            val mimeType = if (isHls) MimeTypes.APPLICATION_M3U8 else MimeTypes.VIDEO_MP4
+            val isDash = com.movime.hub.data.moviebox.MovieBoxAdapt.isDashUrl(chosenStream.url)
+            val isHls = !isDash && (
+                chosenStream.kind == AnimeStreamKind.HLS ||
+                    lowerUrl.contains(".m3u8") ||
+                    lowerUrl.contains("m3u8") ||
+                    lowerUrl.contains("master.txt") ||
+                    lowerUrl.contains("/hls/") ||
+                    lowerUrl.contains("/manifest")
+                )
+            val mimeType = when {
+                isDash -> MimeTypes.APPLICATION_MPD
+                isHls -> MimeTypes.APPLICATION_M3U8
+                else -> MimeTypes.VIDEO_MP4
+            }
 
             val updatedRecord = record.copy(
                 streamUrl = chosenStream.url,
@@ -653,11 +663,12 @@ class AnimeDownloadController private constructor(private val appContext: Contex
             .setMimeType(mimeType)
             .build()
 
-        if (!isHls) return fallbackRequest
+        val isDash = mimeType == MimeTypes.APPLICATION_MPD
+        if (!isHls && !isDash) return fallbackRequest
 
         val mediaItem = MediaItem.Builder()
             .setUri(uri)
-            .setMimeType(MimeTypes.APPLICATION_M3U8)
+            .setMimeType(if (isDash) MimeTypes.APPLICATION_MPD else MimeTypes.APPLICATION_M3U8)
             .build()
 
         return withTimeoutOrNull(12_000L) {
