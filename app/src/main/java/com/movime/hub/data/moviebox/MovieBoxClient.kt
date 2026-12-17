@@ -238,13 +238,13 @@ class MovieBoxClient {
             }
 
             try {
-                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val parsed = httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                     absorbXUser(resp.headers)
                     val status = resp.code
 
                     if (status in 300..399) {
                         activeBaseIdx.set((idx + 1) % HOST_POOL.size)
-                        continue
+                        return@use null
                     }
 
                     if (RETRY_STATUS_CODES.contains(status)) {
@@ -253,11 +253,14 @@ class MovieBoxClient {
                             val retrySec = resp.header("Retry-After")?.trim()?.toLongOrNull()
                             backoffMs = if (retrySec != null) (retrySec * 1000L).coerceAtMost(3000L) else 400L
                         }
-                        continue
+                        return@use null
                     }
 
                     activeBaseIdx.set(idx)
-                    return@withContext parseResponse(resp)
+                    parseResponse(resp)
+                }
+                if (parsed != null) {
+                    return@withContext parsed
                 }
             } catch (e: MovieBoxException.ApiStatus) {
                 throw e
