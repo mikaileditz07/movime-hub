@@ -3336,6 +3336,10 @@ private fun LumiSnifferWebPlayer(
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             super.onPageStarted(view, url, favicon)
+                            view?.evaluateJavascript(
+                                "try{window.DisableDevtool=function(){};Object.defineProperty(window,'DisableDevtool',{value:function(){},writable:false});}catch(_){}",
+                                null
+                            )
                             view?.evaluateJavascript(LUMI_WEB_ISOLATION_JS, null)
                         }
 
