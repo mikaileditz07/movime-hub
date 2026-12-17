@@ -215,7 +215,7 @@ fun AnimePosterCard(
     )
     val resolvedFocusX = entry.item.focusX.coerceIn(0, 100)
     val resolvedFocusY = entry.item.focusY.coerceIn(0, 100)
-    val resolvedZoom = entry.item.backdropZoom.coerceIn(1.0f, 2.5f)
+    val resolvedZoom = entry.item.backdropZoom.coerceIn(0.5f, 2.5f)
     val isWide = resolvedRatio == "16:9"
     val effectiveCardWidth = when {
         cardWidth == null -> null
@@ -254,7 +254,7 @@ fun AnimePosterCard(
                     aspectRatio = resolvedRatio,
                     focusX = if (entry.item.focusX == 50 && categoryFocusX != 50) categoryFocusX else resolvedFocusX,
                     focusY = if (entry.item.focusY == 50 && categoryFocusY != 50) categoryFocusY else resolvedFocusY,
-                    zoomScale = if (entry.item.backdropZoom <= 1.01f && categoryZoom > 1.01f) categoryZoom else resolvedZoom
+                    zoomScale = if (entry.item.backdropZoom != 1.0f) resolvedZoom else categoryZoom.coerceIn(0.5f, 2.5f)
                 )
 
                 // Compact top-right language badge (MovieBox style: "Hindi", "English", "Multi")
@@ -361,7 +361,7 @@ fun AnimeHeroBannerCarousel(
             val slide = slides[pageIdx]
             val clampedX = slide.item.focusX.coerceIn(0, 100)
             val clampedY = slide.item.focusY.coerceIn(0, 100)
-            val zoomScale = slide.item.backdropZoom.coerceIn(1.0f, 2.5f)
+            val zoomScale = slide.item.backdropZoom.coerceIn(0.5f, 2.5f)
             val horizontalBias = ((clampedX / 50f) - 1f).coerceIn(-1f, 1f)
             val verticalBias = if (clampedY == 50) {
                 -0.35f
@@ -371,6 +371,8 @@ fun AnimeHeroBannerCarousel(
             val heroAlignment = remember(horizontalBias, verticalBias) {
                 BiasAlignment(horizontalBias = horizontalBias, verticalBias = verticalBias)
             }
+            val isPortraitFallback = slide.item.backdropUrl.isBlank() ||
+                slide.resolvedBackdrop == slide.resolvedPoster
 
             Box(
                 modifier = Modifier
@@ -383,11 +385,23 @@ fun AnimeHeroBannerCarousel(
             ) {
                 val heroImg = slide.resolvedBackdrop
                 if (heroImg.isNotBlank()) {
+                    if (isPortraitFallback) {
+                        OptimizedAsyncImage(
+                            imageUrl = heroImg,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = heroAlignment,
+                            maxDecodeSizePx = 400,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = 0.25f }
+                        )
+                    }
                     OptimizedAsyncImage(
                         imageUrl = heroImg,
                         contentDescription = slide.cleanTitleText,
-                        contentScale = ContentScale.Crop,
-                        alignment = heroAlignment,
+                        contentScale = if (isPortraitFallback) ContentScale.Fit else ContentScale.Crop,
+                        alignment = if (isPortraitFallback) Alignment.CenterEnd else heroAlignment,
                         maxDecodeSizePx = 720,
                         modifier = Modifier
                             .fillMaxSize()
