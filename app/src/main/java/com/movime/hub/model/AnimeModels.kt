@@ -243,6 +243,14 @@ enum class AnimeStreamKind {
     EMBED
 }
 
+data class AnimeStreamQualityVariant(
+    val label: String,
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+    val language: String = "",
+    val isHls: Boolean = false
+)
+
 data class AnimeStream(
     val label: String,
     val langs: List<String> = emptyList(),
@@ -257,7 +265,9 @@ data class AnimeStream(
     val sourceName: String = "",
     val headers: Map<String, String> = emptyMap(),
     val backupEmbedUrls: List<String> = emptyList(),
-    val offlineDownloadId: String = ""
+    val offlineDownloadId: String = "",
+    val qualityLabel: String = "",
+    val qualityVariants: List<AnimeStreamQualityVariant> = emptyList()
 ) {
     val displayLabel: String
         get() = displayLabel(0)
@@ -267,7 +277,10 @@ data class AnimeStream(
             .replace(Regex("""^(RareAnimes|AnimeSalt|WatchAnimeWorld|HDHub4u)\s*[•\-:|]\s*""", RegexOption.IGNORE_CASE), "")
             .trim()
             .ifBlank { "Server ${index + 1}" }
-        if (cleanName.contains("(") && cleanName.endsWith(")")) {
+        if (cleanName.equals("MovieBox", ignoreCase = true) ||
+            cleanName.equals("4KHDHub", ignoreCase = true) ||
+            (cleanName.contains("(") && cleanName.endsWith(")"))
+        ) {
             return cleanName
         }
         val langSuffix = langs
