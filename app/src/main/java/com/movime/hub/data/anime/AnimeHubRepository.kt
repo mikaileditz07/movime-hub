@@ -1311,10 +1311,10 @@ class AnimeHubRepository(
                 }
                 val baseMeta = cached.meta ?: verifiedMeta?.animeMeta
                 val effectiveMeta = if (isSaltMovie) {
-                    (baseMeta ?: AnimeMeta(yearInt = saltItem.year.toIntOrNull())).copy(format = "MOVIE")
+                    (baseMeta ?: AnimeMeta(year = saltItem.year)).copy(format = "MOVIE")
                 } else {
                     baseMeta ?: if (isFromMovieBox && saltItem.year.isNotBlank()) {
-                        AnimeMeta(format = "SERIES", yearInt = saltItem.year.toIntOrNull())
+                        AnimeMeta(format = "SERIES", year = saltItem.year)
                     } else {
                         null
                     }
@@ -1338,10 +1338,10 @@ class AnimeHubRepository(
                 val bestBackdrop = verifiedMeta?.backdropUrl?.ifBlank { bestPoster } ?: bestPoster
                 val baseMeta = verifiedMeta?.animeMeta
                 val effectiveMeta = if (isSaltMovie) {
-                    (baseMeta ?: AnimeMeta(yearInt = saltItem.year.toIntOrNull())).copy(format = "MOVIE")
+                    (baseMeta ?: AnimeMeta(year = saltItem.year)).copy(format = "MOVIE")
                 } else {
                     baseMeta ?: if (isFromMovieBox && saltItem.year.isNotBlank()) {
-                        AnimeMeta(format = "SERIES", yearInt = saltItem.year.toIntOrNull())
+                        AnimeMeta(format = "SERIES", year = saltItem.year)
                     } else {
                         null
                     }
