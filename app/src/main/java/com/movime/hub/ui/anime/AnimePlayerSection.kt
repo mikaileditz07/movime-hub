@@ -953,18 +953,22 @@ private fun LumiNativeProVideoPlayer(
             )
 
             val lowerUrl = stream.url.lowercase(Locale.US)
-            val isHlsUrl = stream.isHls ||
-                lowerUrl.contains(".m3u8") ||
-                lowerUrl.contains("m3u8") ||
-                lowerUrl.contains("master.txt") ||
-                lowerUrl.contains("/hls/") ||
-                lowerUrl.contains("/manifest")
+            val isDashUrl = com.movime.hub.data.moviebox.MovieBoxAdapt.isDashUrl(stream.url)
+            val isHlsUrl = !isDashUrl && (
+                stream.isHls ||
+                    lowerUrl.contains(".m3u8") ||
+                    lowerUrl.contains("m3u8") ||
+                    lowerUrl.contains("master.txt") ||
+                    lowerUrl.contains("/hls/") ||
+                    lowerUrl.contains("/manifest")
+                )
 
             mediaItem = MediaItem.Builder()
                 .setUri(Uri.parse(stream.url))
                 .apply {
-                    if (isHlsUrl) {
-                        setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                    when {
+                        isDashUrl -> setMimeType(androidx.media3.common.MimeTypes.APPLICATION_MPD)
+                        isHlsUrl -> setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
                     }
                 }
                 .build()
