@@ -1677,21 +1677,24 @@ class AnimeHubRepository(
         val queryTitle = cleanTitle.ifBlank { activeRawPostTitle }
         val targetEpNum = episode.epNum.coerceAtLeast(1)
 
-        // Direct 4KHDHub Movie / Web-Series episode resolution (1080p Hindi/Multi)
+        // Direct 4KHDHub Movie / Web-Series episode resolution (all available servers: 4KHDHub + MovieBox + HDHub4u)
         if (FourKHdHubScraper.is4kHdHubUrl(primaryEpUrl)) {
             val fkDef = async {
                 withTimeoutOrNull(18000L) {
                     collapseFourKHdHubStreams(fourKHdHubScraper.resolveEpisodeStreams(primaryEpUrl))
-                }
+                }.orEmpty()
             }
             val mbDef = if (queryTitle.isNotBlank()) {
                 async { fetchMovieBoxServerByTitle(queryTitle, seasonNumber, targetEpNum) }
             } else null
-            val combined = listOfNotNull(fkDef.await(), mbDef?.await()).flatten()
+            val hdDef = if (queryTitle.isNotBlank()) {
+                async { fetchHdHub4uServersByTitle(queryTitle, seasonNumber, targetEpNum) }
+            } else null
+            val combined = (fkDef.await() + mbDef?.await().orEmpty() + hdDef?.await().orEmpty())
             return@coroutineScope finalizeResolvedStreams(combined)
         }
 
-        // Direct MovieBox Movie / Web-Series episode resolution (always paired with 4KHDHub 1080p Hindi/Multi)
+        // Direct MovieBox Movie / Web-Series episode resolution (all available servers: MovieBox + 4KHDHub + HDHub4u)
         if (MovieBoxProvider.isMovieBoxUrl(primaryEpUrl)) {
             val mbDef = async {
                 withTimeoutOrNull(18000L) {
@@ -1701,45 +1704,21 @@ class AnimeHubRepository(
             val fkDef = if (queryTitle.isNotBlank()) {
                 async { fetchFourKHdHubServerByTitle(queryTitle, seasonNumber, targetEpNum) }
             } else null
+            val hdDef = if (queryTitle.isNotBlank()) {
+                async { fetchHdHub4uServersByTitle(queryTitle, seasonNumber, targetEpNum) }
+            } else null
 
             val mbStreams = mbDef.await()
             val fkStream = fkDef?.await()
+            val hdStreams = hdDef?.await().orEmpty()
             val mbIsPreviewOnly = mbStreams.isEmpty() || mbStreams.all { it.label.contains("Preview", ignoreCase = true) }
 
             val combined = when {
-                mbIsPreviewOnly && fkStream != null -> listOf(fkStream) + mbStreams
-                fkStream != null -> mbStreams + listOf(fkStream)
-                else -> mbStreams
+                mbIsPreviewOnly && fkStream != null -> listOf(fkStream) + hdStreams + mbStreams
+                fkStream != null -> listOf(fkStream) + mbStreams + hdStreams
+                else -> mbStreams + hdStreams
             }
-            if (combined.isNotEmpty()) {
-                return@coroutineScope finalizeResolvedStreams(combined)
-            }
-            if (queryTitle.isNotBlank()) {
-                val hdFallback = withTimeoutOrNull(12000L) {
-                    hdHub4uScraper.searchMoviesAndSeries(queryTitle).firstOrNull()?.url?.let { hdUrl ->
-                        val det = hdHub4uScraper.fetchDetails(hdUrl) ?: return@let emptyList()
-                        val ep = det.episodes.firstOrNull {
-                            (it.number.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 1) == targetEpNum &&
-                                it.seasonNumber == seasonNumber
-                        } ?: det.episodes.firstOrNull() ?: return@let emptyList()
-                        val b = hdHub4uScraper.fetchEpisodeMedia(ep.url)
-                        b.servers.take(4).mapNotNull { srv ->
-                            AnimeStreamResolver.resolveServerToAnimeStream(
-                                server = srv,
-                                rareBaseUrl = baseUrl,
-                                saltBaseUrl = animeSaltBaseUrl,
-                                watchBaseUrl = watchAnimeWorldBaseUrl,
-                                hiAnimeBaseUrl = hiAnimeBaseUrl,
-                                hdHub4uBaseUrl = hdHub4uBaseUrl
-                            )
-                        }
-                    }
-                }.orEmpty()
-                if (hdFallback.isNotEmpty()) {
-                    return@coroutineScope finalizeResolvedStreams(hdFallback)
-                }
-            }
-            return@coroutineScope finalizeResolvedStreams(emptyList())
+            return@coroutineScope finalizeResolvedStreams(combined)
         }
 
         // Direct HDHub4u Movie / Web-Series episode resolution (with automatic MovieBox rescue if HDHub4u yields 0 streams)
@@ -2224,6 +2203,39 @@ class AnimeHubRepository(
             val resolved = fourKHdHubScraper.resolveEpisodeStreams(epUrl)
             collapseFourKHdHubStreams(resolved).firstOrNull()
         }
+    }
+
+    private suspend fun fetchHdHub4uServersByTitle(
+        queryTitle: String,
+        seasonNumber: Int,
+        targetEpNum: Int
+    ): List<AnimeStream> {
+        val cleanQ = com.movime.hub.model.cleanAnimeTitle(
+            queryTitle.substringBefore("(").substringBefore("[").substringBefore("|")
+        ).ifBlank { queryTitle.substringBefore("(").substringBefore("[").trim() }
+        if (cleanQ.isBlank()) return emptyList()
+        return withTimeoutOrNull(14000L) {
+            val results = hdHub4uScraper.searchMoviesAndSeries(cleanQ)
+            val cand = results.firstOrNull {
+                UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 60
+            } ?: results.firstOrNull() ?: return@withTimeoutOrNull emptyList()
+            val det = hdHub4uScraper.fetchDetails(cand.url) ?: return@withTimeoutOrNull emptyList()
+            val ep = det.episodes.firstOrNull {
+                (it.number.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 1) == targetEpNum &&
+                    it.seasonNumber == seasonNumber
+            } ?: det.episodes.firstOrNull() ?: return@withTimeoutOrNull emptyList()
+            val b = hdHub4uScraper.fetchEpisodeMedia(ep.url)
+            b.servers.take(4).mapNotNull { srv ->
+                AnimeStreamResolver.resolveServerToAnimeStream(
+                    server = srv,
+                    rareBaseUrl = baseUrl,
+                    saltBaseUrl = animeSaltBaseUrl,
+                    watchBaseUrl = watchAnimeWorldBaseUrl,
+                    hiAnimeBaseUrl = hiAnimeBaseUrl,
+                    hdHub4uBaseUrl = hdHub4uBaseUrl
+                )
+            }
+        }.orEmpty()
     }
 
     private fun formatCleanServerLabel(stream: AnimeStream): String {

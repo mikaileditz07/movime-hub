@@ -31,7 +31,7 @@ class FourKHdHubScraper(
 ) {
     companion object {
         const val SOURCE_NAME = "4KHDHub"
-        const val DEFAULT_BASE_URL = "https://4khdhub.one"
+        const val DEFAULT_BASE_URL = "https://4khdhub.lol"
         private const val EP_PREFIX = "4khdhubep://"
 
         private val YEAR_REGEX = Regex("""\b(19\d{2}|20\d{2})\b""")
@@ -86,13 +86,14 @@ class FourKHdHubScraper(
         if (cleanQ.isBlank()) return@withContext emptyList()
 
         val searchUrl = "$activeBaseUrl/?s=${URLEncoder.encode(cleanQ, "UTF-8")}"
-        val (_, html) = AnimeStreamResolver.fetchHtmlIpv4(searchUrl, "$activeBaseUrl/")
+        val (finalUrl, html) = AnimeStreamResolver.fetchHtmlIpv4(searchUrl, "$activeBaseUrl/")
         if (html.isBlank()) return@withContext emptyList()
 
-        val doc = runCatching { Jsoup.parse(html, activeBaseUrl) }.getOrNull()
+        val parseBase = finalUrl.takeIf { isSafeHttpUrl(it) } ?: activeBaseUrl
+        val doc = runCatching { Jsoup.parse(html, parseBase) }.getOrNull()
             ?: return@withContext emptyList()
 
-        val baseHost = runCatching { Uri.parse(activeBaseUrl).host.orEmpty() }.getOrDefault("")
+        val baseHost = runCatching { Uri.parse(parseBase).host.orEmpty() }.getOrDefault("")
         val results = mutableListOf<AnimeSaltItem>()
         val seen = HashSet<String>()
 
@@ -100,7 +101,10 @@ class FourKHdHubScraper(
             val href = card.absUrl("href").trim()
             if (!isSafeHttpUrl(href)) return@forEach
             val cardHost = runCatching { Uri.parse(href).host.orEmpty() }.getOrDefault("")
-            if (baseHost.isNotBlank() && !cardHost.equals(baseHost, ignoreCase = true)) return@forEach
+            if (baseHost.isNotBlank() &&
+                !cardHost.equals(baseHost, ignoreCase = true) &&
+                !cardHost.contains("4khdhub", ignoreCase = true)
+            ) return@forEach
             if (!seen.add(href)) return@forEach
 
             val title = card.selectFirst(".movie-card-title")?.text()?.trim()
