@@ -1787,7 +1787,7 @@ class AnimeHubRepository(
             val fkDef = if (queryTitle.isNotBlank()) {
                 async { fetchFourKHdHubServerByTitle(queryTitle, seasonNumber, targetEpNum) }
             } else null
-            val skyDef = if (queryTitle.isNotBlank() && isMovie) {
+            val skyDef = if (queryTitle.isNotBlank() && (isMovie || targetEpNum <= 1)) {
                 async { fetchSkymoviesHdServerByTitle(queryTitle) }
             } else null
             val drDef = if (queryTitle.isNotBlank()) {
@@ -2331,10 +2331,10 @@ class AnimeHubRepository(
             queryTitle.substringBefore("(").substringBefore("[").substringBefore("|")
         ).ifBlank { queryTitle.substringBefore("(").substringBefore("[").trim() }
         if (cleanQ.isBlank()) return emptyList()
-        return withTimeoutOrNull(16000L) {
+        return withTimeoutOrNull(20000L) {
             val results = skymoviesHdScraper.searchMoviesAndSeries(cleanQ)
             val cand = results.firstOrNull {
-                UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 55
+                UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 50
             } ?: results.firstOrNull() ?: return@withTimeoutOrNull emptyList()
             skymoviesHdScraper.resolveEpisodeStreams(SkymoviesHdScraper.encodeEpisodeUrl(cand.url))
         }.orEmpty()

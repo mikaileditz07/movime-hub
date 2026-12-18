@@ -126,10 +126,14 @@ class SkymoviesHdScraper(
 
         val queriesToTry = buildList {
             add(sanitized)
-            val words = sanitized.split(" ").filter { it.length >= 2 }
-            if (words.size >= 3) {
-                add(words.takeLast(2).joinToString(" "))
-                add(words.take(2).joinToString(" "))
+            val allWords = sanitized.split(" ").filter { it.isNotBlank() }
+            val longWords = allWords.filter { it.length >= 2 }
+            if (longWords.isNotEmpty() && longWords.size < allWords.size) {
+                add(longWords.joinToString(" "))
+            }
+            if (longWords.size >= 2) {
+                add(longWords.takeLast(2).joinToString(" "))
+                add(longWords.take(2).joinToString(" "))
             }
         }.distinct()
 
@@ -337,34 +341,7 @@ class SkymoviesHdScraper(
             )
         }
 
-        // Fallback: Streamtape / tpead.net / vidaraa / voe.sx embed via LumiSnifferWebPlayer
-        val embedCandidate = allMirrors.firstOrNull { (u, _) ->
-            val l = u.lowercase(Locale.US)
-            l.contains("tpead.net") || l.contains("streamtape.") || l.contains("voe.sx") || l.contains("vidaraa.")
-        }
-        if (embedCandidate != null) {
-            val embedUrl = embedCandidate.first
-                .replace("/v/", "/e/")
-            return@coroutineScope listOf(
-                AnimeStream(
-                    label = SOURCE_NAME,
-                    langs = pageLangs,
-                    url = embedUrl,
-                    type = AnimeStreamType.IFRAME,
-                    kind = AnimeStreamKind.EMBED,
-                    refererUrl = "$activeBaseUrl/",
-                    embedPageUrl = embedUrl,
-                    userAgent = AnimeStreamResolver.MOBILE_USER_AGENT,
-                    sourceName = SOURCE_NAME,
-                    qualityLabel = embedCandidate.second,
-                    headers = mapOf(
-                        "User-Agent" to AnimeStreamResolver.MOBILE_USER_AGENT,
-                        "Referer" to "$activeBaseUrl/"
-                    )
-                )
-            )
-        }
-
+        // Native direct streams ONLY (HubCloud / HubDrive / Pixeldrain / workers.dev / r2.dev) — never expose CAPTCHA embeds
         emptyList()
     }
 
@@ -411,12 +388,15 @@ class SkymoviesHdScraper(
         for (a in doc2.select("a[href]")) {
             val href = a.absUrl("href").trim()
             val lower = href.lowercase(Locale.US)
-            if (lower.contains("r2.dev/") || lower.contains("r2.cloudflarestorage.com") ||
-                lower.contains("googleusercontent.com") || lower.contains(".mp4") || lower.contains(".mkv")
+            if (lower.contains("workers.dev/") || lower.contains("r2.dev/") ||
+                lower.contains("r2.cloudflarestorage.com") || lower.contains("googleusercontent.com") ||
+                lower.contains("storage.googleapis.com") || lower.contains("fsl") ||
+                lower.contains(".mp4") || lower.contains(".mkv") || lower.contains(".m3u8")
             ) {
                 return href
             }
         }
-        return null
+        return doc2.selectFirst("a.btn-success[href], a.btn-danger[href]")
+            ?.absUrl("href")?.trim()?.takeIf { isSafeHttpUrl(it) && !it.contains("hubcloud.", true) }
     }
 }
