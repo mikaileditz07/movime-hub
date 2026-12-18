@@ -535,10 +535,10 @@ class AnimeDownloadController private constructor(private val appContext: Contex
                 (it.kind == AnimeStreamKind.HLS || it.kind == AnimeStreamKind.VIDEO) &&
                     it.url.startsWith("http", ignoreCase = true)
             }
-            val chosenStream = pickBestDirectStream(directStreams, preferredAudio)
+            val baseChosen = pickBestDirectStream(directStreams, preferredAudio)
                 ?: tryResolveFromEmbedFallback(candidateStreams, preferredAudio)
 
-            if (chosenStream == null) {
+            if (baseChosen == null) {
                 upsertRecord(
                     record.copy(
                         status = AnimeDownloadStatus.FAILED,
@@ -547,6 +547,39 @@ class AnimeDownloadController private constructor(private val appContext: Contex
                 )
                 return
             }
+
+            // Pick exact quality + language variant when stream carries qualityVariants (MovieBox / 4KHDHub / Dramachi)
+            val chosenStream = if (baseChosen.qualityVariants.isNotEmpty()) {
+                val pref = preferredAudio.trim()
+                val langFiltered = if (pref.isNotBlank() && !pref.equals("Multi", true) && !pref.equals("Auto", true)) {
+                    baseChosen.qualityVariants.filter {
+                        it.language.equals(pref, true) || it.language.contains(pref, true) || pref.contains(it.language, true)
+                    }.ifEmpty { baseChosen.qualityVariants }
+                } else baseChosen.qualityVariants
+
+                fun variantHeight(label: String): Int {
+                    val l = label.lowercase(Locale.US)
+                    return when {
+                        l.contains("2160") || l.contains("4k") -> 2160
+                        l.contains("1080") -> 1080
+                        l.contains("720") -> 720
+                        l.contains("480") -> 480
+                        l.contains("360") -> 360
+                        else -> 720
+                    }
+                }
+                val bestVariant = langFiltered
+                    .filter { variantHeight(it.label) <= quality.maxHeight }
+                    .maxByOrNull { variantHeight(it.label) }
+                    ?: langFiltered.minByOrNull { variantHeight(it.label) }
+                if (bestVariant != null) {
+                    baseChosen.copy(
+                        url = bestVariant.url,
+                        headers = bestVariant.headers.ifEmpty { baseChosen.headers },
+                        kind = if (bestVariant.isHls) AnimeStreamKind.HLS else AnimeStreamKind.VIDEO
+                    )
+                } else baseChosen
+            } else baseChosen
 
             val headers = buildStreamHeaders(chosenStream)
             AnimeIpv4DownloadDataSource.registerHeaders(chosenStream.url, headers)
@@ -718,7 +751,7 @@ class AnimeDownloadController private constructor(private val appContext: Contex
             .setMimeType(if (isDash) MimeTypes.APPLICATION_MPD else MimeTypes.APPLICATION_M3U8)
             .build()
 
-        return withTimeoutOrNull(12_000L) {
+        return withTimeoutOrNull(24_000L) {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine<DownloadRequest> { cont ->
                     val helper = try {
@@ -741,8 +774,21 @@ class AnimeDownloadController private constructor(private val appContext: Contex
                     helper.prepare(object : DownloadHelper.Callback {
                         override fun onPrepared(preparedHelper: DownloadHelper) {
                             try {
+                                val maxWidthPx = when (quality) {
+                                    AnimeDownloadQuality.P360 -> 640
+                                    AnimeDownloadQuality.P480 -> 854
+                                    AnimeDownloadQuality.P720 -> 1280
+                                    AnimeDownloadQuality.P1080 -> 1920
+                                }
+                                val maxBitrateBps = when (quality) {
+                                    AnimeDownloadQuality.P360 -> 900_000
+                                    AnimeDownloadQuality.P480 -> 1_800_000
+                                    AnimeDownloadQuality.P720 -> 3_500_000
+                                    AnimeDownloadQuality.P1080 -> Int.MAX_VALUE
+                                }
                                 val paramsBuilder = DefaultTrackSelector.Parameters.Builder(appContext)
-                                    .setMaxVideoSize(Int.MAX_VALUE, quality.maxHeight)
+                                    .setMaxVideoSize(maxWidthPx, quality.maxHeight)
+                                    .setMaxVideoBitrate(maxBitrateBps)
                                     .setForceLowestBitrate(quality == AnimeDownloadQuality.P360)
 
                                 val isoCodes = mapAudioNameToIsoCodes(preferredAudio)
