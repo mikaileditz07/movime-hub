@@ -378,10 +378,11 @@ class MovieBoxProvider(
         val hasFull = rawVariants.any { !it.third }
         val usableVariants = if (hasFull) rawVariants.filter { !it.third } else rawVariants
 
-        // Order: Hindi/English first or highest resolution first, collapsing ALL resolutions & dubs
+        // Order: Hindi dub first (if present) then highest resolution first, collapsing ALL resolutions & dubs
         // into ONE clean "MovieBox" server so Select Server stays clean and Player handles Quality/Audio!
         val sortedVariants = usableVariants.sortedWith(
             compareBy<Triple<AnimeStreamQualityVariant, Long, Boolean>> { it.third }
+                .thenByDescending { it.first.language.contains("hindi", ignoreCase = true) }
                 .thenByDescending { it.second }
         ).map { it.first }
 
