@@ -3406,7 +3406,8 @@ private fun LumiSnifferWebPlayer(
                                 "vtube", "allanime", "allmanga", "plyr", "vidstack",
                                 "hianime", "zokoanime", "zokostream", "megacloud", "megaplay", "vidcloud",
                                 "vidstreaming", "rapid-cloud", "dokicloud", "rabbitstream",
-                                "sunshinerays", "breezy", "haildrop", "megafiles", "hdplay4u", "playdrive"
+                                "sunshinerays", "breezy", "haildrop", "megafiles", "hdplay4u", "playdrive",
+                                "tpead", "vidaraa"
                             ).any { targetHost.contains(it, ignoreCase = true) }
                             return !(targetHost.equals(embedHost, ignoreCase = true) || isKnownPlayerHost)
                         }
