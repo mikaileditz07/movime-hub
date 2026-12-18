@@ -916,7 +916,15 @@ private fun LumiNativeProVideoPlayer(
     }
 
     var selectedVariant by remember(stream.url, stream.offlineDownloadId) {
-        mutableStateOf<com.movime.hub.model.AnimeStreamQualityVariant?>(null)
+        val pref = preferredAudioLanguage?.trim().orEmpty()
+        val initial = if (pref.isNotBlank() && stream.qualityVariants.isNotEmpty()) {
+            stream.qualityVariants.firstOrNull {
+                it.language.equals(pref, ignoreCase = true) ||
+                    it.language.contains(pref, ignoreCase = true) ||
+                    pref.contains(it.language, ignoreCase = true)
+            }
+        } else null
+        mutableStateOf<com.movime.hub.model.AnimeStreamQualityVariant?>(initial)
     }
     var pendingVariantSeekMs by remember(stream.url, stream.offlineDownloadId) {
         mutableLongStateOf(-1L)
@@ -3398,7 +3406,7 @@ private fun LumiSnifferWebPlayer(
                                 "vtube", "allanime", "allmanga", "plyr", "vidstack",
                                 "hianime", "zokoanime", "zokostream", "megacloud", "megaplay", "vidcloud",
                                 "vidstreaming", "rapid-cloud", "dokicloud", "rabbitstream",
-                                "sunshinerays", "breezy", "haildrop", "megafiles"
+                                "sunshinerays", "breezy", "haildrop", "megafiles", "hdplay4u", "playdrive"
                             ).any { targetHost.contains(it, ignoreCase = true) }
                             return !(targetHost.equals(embedHost, ignoreCase = true) || isKnownPlayerHost)
                         }

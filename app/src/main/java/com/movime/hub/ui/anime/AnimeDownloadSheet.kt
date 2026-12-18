@@ -484,7 +484,34 @@ fun AnimeDownloadBottomSheet(
                     .padding(horizontal = 18.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AnimeDownloadQuality.entries.forEach { quality ->
+                val allVariants = remember(detailState.streams) {
+                    detailState.streams.flatMap { it.qualityVariants }
+                }
+                val hasHlsAdaptive = remember(detailState.streams) {
+                    detailState.streams.any { it.kind == com.movime.hub.model.AnimeStreamKind.HLS }
+                }
+                val displayedQualities = remember(allVariants, hasHlsAdaptive) {
+                    if (allVariants.isNotEmpty() && !hasHlsAdaptive) {
+                        val maxAvailableH = allVariants.maxOf { v ->
+                            val l = v.label.lowercase(Locale.US)
+                            when {
+                                l.contains("2160") || l.contains("4k") || l.contains("1080") -> 1080
+                                l.contains("720") -> 720
+                                l.contains("480") -> 480
+                                l.contains("360") -> 360
+                                else -> 720
+                            }
+                        }
+                        AnimeDownloadQuality.entries.filter { it.maxHeight <= maxAvailableH }
+                            .ifEmpty { AnimeDownloadQuality.entries }
+                    } else {
+                        AnimeDownloadQuality.entries
+                    }
+                }
+                if (selectedQuality !in displayedQualities && displayedQualities.isNotEmpty()) {
+                    selectedQuality = displayedQualities.last()
+                }
+                displayedQualities.forEach { quality ->
                     val isSelected = selectedQuality == quality
                     val chipBytes = qualitySizeBytes[quality] ?: 0L
                     val chipSizeText = if (chipBytes > 0L) "$sizePrefix${formatBytesHuman(chipBytes)}" else ""
