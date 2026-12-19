@@ -60,7 +60,7 @@ class FourKHdHubScraper(
         }
 
         fun encodeEpisodeUrl(postUrl: String, season: Int, epNum: Int): String {
-            return "${EP_PREFIX}s=$season&e=$epNum&p=${Uri.encode(postUrl)}"
+            return "${EP_PREFIX}ep?s=$season&e=$epNum&p=${Uri.encode(postUrl)}"
         }
     }
 
@@ -229,7 +229,8 @@ class FourKHdHubScraper(
     }
 
     suspend fun resolveEpisodeStreams(epUrl: String): List<AnimeStream> = coroutineScope {
-        val uri = runCatching { Uri.parse(epUrl) }.getOrNull() ?: return@coroutineScope emptyList()
+        val normalizedEp = if (epUrl.contains("?")) epUrl else epUrl.replace("://", "://ep?")
+        val uri = runCatching { Uri.parse(normalizedEp) }.getOrNull() ?: return@coroutineScope emptyList()
         val postUrl = uri.getQueryParameter("p").orEmpty()
         val season = uri.getQueryParameter("s")?.toIntOrNull() ?: 0
         val episode = uri.getQueryParameter("e")?.toIntOrNull() ?: 0

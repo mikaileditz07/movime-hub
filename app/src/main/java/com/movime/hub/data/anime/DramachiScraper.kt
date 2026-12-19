@@ -42,7 +42,7 @@ class DramachiScraper(
         fun buildTitleUrl(titleId: String): String = "$TITLE_PREFIX${Uri.encode(titleId)}"
 
         fun encodeEpisodeUrl(titleId: String, seasonNum: Int, epNum: Int): String {
-            return "${EP_PREFIX}id=${Uri.encode(titleId)}&s=$seasonNum&e=$epNum"
+            return "${EP_PREFIX}ep?id=${Uri.encode(titleId)}&s=$seasonNum&e=$epNum"
         }
 
         fun extractTitleId(url: String): String {
@@ -314,7 +314,8 @@ class DramachiScraper(
     }
 
     suspend fun resolveEpisodeStreams(epUrl: String): List<AnimeStream> = coroutineScope {
-        val uri = runCatching { Uri.parse(epUrl) }.getOrNull() ?: return@coroutineScope emptyList()
+        val normalizedEp = if (epUrl.contains("?")) epUrl else epUrl.replace("://", "://ep?")
+        val uri = runCatching { Uri.parse(normalizedEp) }.getOrNull() ?: return@coroutineScope emptyList()
         val titleId = uri.getQueryParameter("id").orEmpty().trim()
         val season = uri.getQueryParameter("s")?.toIntOrNull() ?: 0
         val episode = uri.getQueryParameter("e")?.toIntOrNull() ?: 0

@@ -48,11 +48,16 @@ class NetMirrorScraper {
         }
 
         fun encodeTitleUrl(ott: String, id: String, title: String, poster: String): String {
-            return "${TITLE_PREFIX}ott=${Uri.encode(ott)}&id=${Uri.encode(id)}&t=${Uri.encode(title)}&p=${Uri.encode(poster)}"
+            return "${TITLE_PREFIX}open?ott=${Uri.encode(ott)}&id=${Uri.encode(id)}&t=${Uri.encode(title)}&p=${Uri.encode(poster)}"
         }
 
         fun encodeEpisodeUrl(ott: String, id: String): String {
-            return "${EP_PREFIX}ott=${Uri.encode(ott)}&id=${Uri.encode(id)}"
+            return "${EP_PREFIX}ep?ott=${Uri.encode(ott)}&id=${Uri.encode(id)}"
+        }
+
+        private fun safeParseUri(raw: String): Uri? {
+            val normalized = if (raw.contains("?")) raw else raw.replace("://", "://x?")
+            return runCatching { Uri.parse(normalized) }.getOrNull()
         }
     }
 
@@ -152,11 +157,14 @@ class NetMirrorScraper {
                             val id = obj.optString("id", "").trim()
                             val t = obj.optString("t", "").trim()
                             if (id.isBlank() || t.isBlank()) continue
-                            val poster = if (imgTpl.contains("------------------")) {
+                            val rawPoster = if (imgTpl.contains("------------------")) {
                                 imgTpl.replace("------------------", id)
                             } else {
-                                "https://imgcdn.kim/poster/341/$id.jpg"
+                                "https://imgcdn.kim/poster/700/$id.jpg"
                             }
+                            val poster = rawPoster
+                                .replace("/166/", "/700/")
+                                .replace("/341/", "/700/")
                             add(
                                 AnimeSaltItem(
                                     id = "nm_${ottCode}_$id",
@@ -180,7 +188,7 @@ class NetMirrorScraper {
     }
 
     suspend fun fetchDetails(postUrl: String): AnimeSaltDetails? = withContext(Dispatchers.IO) {
-        val uri = runCatching { Uri.parse(postUrl) }.getOrNull() ?: return@withContext null
+        val uri = safeParseUri(postUrl) ?: return@withContext null
         val ott = uri.getQueryParameter("ott").orEmpty().ifBlank { "nf" }
         val id = uri.getQueryParameter("id").orEmpty().trim()
         val fallbackTitle = uri.getQueryParameter("t").orEmpty().trim()
@@ -271,7 +279,7 @@ class NetMirrorScraper {
     }
 
     suspend fun resolveEpisodeStreams(epUrl: String): List<AnimeStream> = withContext(Dispatchers.IO) {
-        val uri = runCatching { Uri.parse(epUrl) }.getOrNull() ?: return@withContext emptyList()
+        val uri = safeParseUri(epUrl) ?: return@withContext emptyList()
         val ott = uri.getQueryParameter("ott").orEmpty().ifBlank { "nf" }
         val id = uri.getQueryParameter("id").orEmpty().trim()
         if (id.isBlank()) return@withContext emptyList()

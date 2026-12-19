@@ -1514,21 +1514,59 @@ class AnimeHubRepository(
             .distinctBy { UnifiedAnimeMerger.normalizeSeriesKey(it.item.rawTitle) }
 
         val mergedMap = LinkedHashMap<String, EnrichedAnimeEntry>()
+        fun searchDedupKey(title: String, url: String): String {
+            val cleaned = com.movime.hub.model.cleanAnimeTitle(title)
+                .lowercase(Locale.US)
+                .replace(Regex("""\b(19\d{2}|20\d{2}|4k|1080p|720p|480p|hindi|dual|multi|audio|full|movie|web|series|hdrip|webrip|bluray|hevc|x264|x265|esubs?)\b"""), " ")
+                .replace(Regex("""[^a-z0-9]"""), "")
+            return if (cleaned.length >= 3) cleaned else UnifiedAnimeMerger.normalizeSeriesKey(title).ifBlank { url }
+        }
         for (entry in scraperEntries) {
-            val key = UnifiedAnimeMerger.normalizeSeriesKey(entry.item.rawTitle).ifBlank { entry.item.url }
-            if (!mergedMap.containsKey(key)) {
+            val key = searchDedupKey(entry.item.rawTitle, entry.item.url)
+            val existing = mergedMap[key]
+            if (existing == null) {
                 mergedMap[key] = entry
+            } else {
+                // Keep the sharpest non-blurry poster (prefer non-imgcdn or higher-res over 166px/341px thumbnails)
+                val existingLowRes = existing.posterUrl.isBlank() ||
+                    existing.posterUrl.contains("/166/") ||
+                    existing.posterUrl.contains("/341/") ||
+                    existing.posterUrl.contains("imgcdn.kim")
+                val candBetterPoster = entry.posterUrl.isNotBlank() &&
+                    !entry.posterUrl.contains("/166/") &&
+                    !entry.posterUrl.contains("/341/") &&
+                    existingLowRes
+                val mergedExtras = (existing.item.extraSourceUrls + listOf(entry.item.url) + entry.item.extraSourceUrls)
+                    .filter { it.isNotBlank() && it != existing.item.url }
+                    .distinct()
+                mergedMap[key] = existing.copy(
+                    posterUrl = if (candBetterPoster) entry.posterUrl else existing.posterUrl,
+                    backdropUrl = if (existing.backdropUrl.isBlank()) entry.backdropUrl else existing.backdropUrl,
+                    meta = existing.meta ?: entry.meta,
+                    item = existing.item.copy(
+                        sitePoster = if (candBetterPoster) entry.item.sitePoster else existing.item.sitePoster,
+                        extraSourceUrls = mergedExtras
+                    )
+                )
             }
         }
         for (cachedEntry in cachedMatches) {
-            val key = UnifiedAnimeMerger.normalizeSeriesKey(cachedEntry.item.rawTitle).ifBlank { cachedEntry.item.url }
+            val key = searchDedupKey(cachedEntry.item.rawTitle, cachedEntry.item.url)
             val existing = mergedMap[key]
             if (existing == null) {
                 mergedMap[key] = cachedEntry
-            } else if (existing.meta == null && cachedEntry.meta != null) {
+            } else {
+                val existingLowRes = existing.posterUrl.isBlank() ||
+                    existing.posterUrl.contains("/166/") ||
+                    existing.posterUrl.contains("/341/") ||
+                    existing.posterUrl.contains("imgcdn.kim")
+                val candBetterPoster = cachedEntry.posterUrl.isNotBlank() &&
+                    !cachedEntry.posterUrl.contains("/166/") &&
+                    !cachedEntry.posterUrl.contains("/341/") &&
+                    existingLowRes
                 mergedMap[key] = existing.copy(
-                    meta = cachedEntry.meta,
-                    posterUrl = existing.posterUrl.ifBlank { cachedEntry.posterUrl },
+                    meta = existing.meta ?: cachedEntry.meta,
+                    posterUrl = if (candBetterPoster) cachedEntry.posterUrl else existing.posterUrl.ifBlank { cachedEntry.posterUrl },
                     backdropUrl = existing.backdropUrl.ifBlank { cachedEntry.backdropUrl }
                 )
             }
