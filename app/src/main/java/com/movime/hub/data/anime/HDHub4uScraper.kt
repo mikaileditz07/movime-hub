@@ -30,9 +30,127 @@ class HDHub4uScraper(
         private const val FALLBACK_PINGORA_SEARCH_URL =
             "https://search.pingora.fyi/collections/post/documents/search"
         private const val HDHUB_EP_PREFIX = "hdhubep://"
+        private val DOMAIN_ENDPOINTS = listOf(
+            "https://h4.suncdn.org/host/",
+            "https://cdn.hub4u.cloud/host/",
+            "https://points.topapii.com/host/",
+            "https://ml.theapii.org/host/"
+        )
+
+        @Volatile
+        private var cachedLiveBaseUrl: String = ""
+
+        @Volatile
+        private var cachedLiveBaseAtMs: Long = 0L
 
         @Volatile
         private var cachedPingoraSearchUrl: String = FALLBACK_PINGORA_SEARCH_URL
+
+        private fun discoverLiveBaseUrl(): String {
+            val now = System.currentTimeMillis()
+            if (cachedLiveBaseUrl.isNotBlank() && (now - cachedLiveBaseAtMs) < 15 * 60_000L) {
+                return cachedLiveBaseUrl
+            }
+            val cal = java.util.Calendar.getInstance()
+            val stamp = cal.get(java.util.Calendar.YEAR) * 1000000 +
+                (cal.get(java.util.Calendar.MONTH) + 1) * 10000 +
+                cal.get(java.util.Calendar.DAY_OF_MONTH) * 100 +
+                cal.get(java.util.Calendar.HOUR_OF_DAY) + 1
+            for (ep in DOMAIN_ENDPOINTS) {
+                try {
+                    val (_, body) = AnimeStreamResolver.fetchHtmlIpv4("$ep?v=$stamp", "")
+                    if (!body.trimStart().startsWith("{")) continue
+                    val enc = JSONObject(body).optString("c", "").trim()
+                    if (enc.isBlank()) continue
+                    val decoded = String(
+                        Base64.decode(enc, Base64.DEFAULT),
+                        Charsets.UTF_8
+                    ).substringBefore("?").trim().trimEnd('/')
+                    if (isSafeHttpUrl(decoded)) {
+                        cachedLiveBaseUrl = decoded
+                        cachedLiveBaseAtMs = now
+                        return decoded
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            return ""
+        }
+
+        private fun extractHblinksQualityTargets(html: String, finalUrl: String): List<String> {
+            data class TierPick(val res: String, val key: String, val url: String, val rank: Int)
+            val tiers = LinkedHashMap<String, TierPick>()
+            val chunks = html.split(Regex("""<br\s*/?>|</p>|</h[1-6]>|</div>|</li>""", RegexOption.IGNORE_CASE))
+            val hrefRegex = Regex("""href=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+
+            for (chunk in chunks) {
+                val lowChunk = chunk.lowercase(Locale.US)
+                if (!lowChunk.contains("hubcloud") && !lowChunk.contains("hubcdn") && !lowChunk.contains("hubdrive")) continue
+                val plain = Jsoup.parse(chunk).text()
+                val res = when {
+                    Regex("""\b(2160p|4k)\b""", RegexOption.IGNORE_CASE).containsMatchIn(plain) -> "4K"
+                    Regex("""\b1080p\b""", RegexOption.IGNORE_CASE).containsMatchIn(plain) -> "1080p"
+                    Regex("""\b720p\b""", RegexOption.IGNORE_CASE).containsMatchIn(plain) -> "720p"
+                    Regex("""\b480p\b""", RegexOption.IGNORE_CASE).containsMatchIn(plain) -> "480p"
+                    else -> "HD"
+                }
+                val is10Bit = plain.contains("10bit", ignoreCase = true)
+                val isHevc = plain.contains("hevc", ignoreCase = true) || plain.contains("x265", ignoreCase = true)
+                val isWebDl = plain.contains("web-dl", ignoreCase = true)
+                val tierKey = res + when {
+                    is10Bit -> "_10bit"
+                    isHevc -> "_hevc"
+                    isWebDl -> "_webdl"
+                    else -> ""
+                }
+
+                for (m in hrefRegex.findAll(chunk)) {
+                    val raw = m.groupValues[1].trim()
+                    val rLow = raw.lowercase(Locale.US)
+                    val rank = when {
+                        rLow.contains("hubcloud.") -> 0
+                        rLow.contains("hubdrive.") -> 1
+                        rLow.contains("hubcdn.") -> 2
+                        else -> 9
+                    }
+                    if (rank > 2 || !isSafeHttpUrl(raw)) continue
+                    val prev = tiers[tierKey]
+                    if (prev == null || rank < prev.rank) {
+                        tiers[tierKey] = TierPick(res, tierKey, raw, rank)
+                    }
+                }
+            }
+
+            if (tiers.isEmpty()) return emptyList()
+            val sorted = tiers.values.sortedBy { t ->
+                val base = when (t.res) {
+                    "1080p" -> 10
+                    "720p" -> 20
+                    "4K" -> 30
+                    "480p" -> 40
+                    else -> 50
+                }
+                val sub = when {
+                    t.key.endsWith("_10bit") -> 1
+                    t.key.endsWith("_hevc") -> 2
+                    t.key.endsWith("_webdl") -> 3
+                    else -> 0
+                }
+                base * 10 + sub * 2 + t.rank
+            }
+            val selected = mutableListOf<String>()
+            val resCount = HashMap<String, Int>()
+            for (t in sorted) {
+                if (selected.size >= 5) break
+                val limit = if (t.res == "1080p" || t.res == "720p") 2 else 1
+                val cur = resCount[t.res] ?: 0
+                if (cur < limit) {
+                    resCount[t.res] = cur + 1
+                    selected.add(t.url)
+                }
+            }
+            return selected
+        }
 
         private val SERIES_HINT_REGEX = Regex(
             """\b(season\s*\d+|s\d{1,2}|episodes?|ep\s*\d+|complete\s*series|web[\s\-]*series|tv[\s\-]*shows?)\b""",
@@ -480,6 +598,13 @@ class HDHub4uScraper(
                         nextQueue.add(finalUrl to url)
                     }
                     if (html.isNotBlank()) {
+                        if (l.contains("hblinks")) {
+                            val tierTargets = extractHblinksQualityTargets(html, finalUrl.ifBlank { url })
+                            if (tierTargets.isNotEmpty()) {
+                                collected.addAll(tierTargets)
+                                continue
+                            }
+                        }
                         val doc = Jsoup.parse(html, finalUrl.ifBlank { url })
                         doc.select("a[href], iframe[src]").forEach { el ->
                             val href = el.absUrl("href").ifBlank { el.absUrl("src") }.trim()
@@ -659,7 +784,15 @@ class HDHub4uScraper(
     }
 
     val activeBaseUrl: String
-        get() = baseUrlProvider().trim().trimEnd('/').takeIf { isSafeHttpUrl(it) } ?: FALLBACK_BASE_URL
+        get() {
+            val configured = baseUrlProvider().trim().trimEnd('/')
+            if (isSafeHttpUrl(configured) && configured != FALLBACK_BASE_URL) {
+                return configured
+            }
+            return discoverLiveBaseUrl().takeIf { isSafeHttpUrl(it) }
+                ?: configured.takeIf { isSafeHttpUrl(it) }
+                ?: FALLBACK_BASE_URL
+        }
 
     fun matchesUrl(url: String, currentBaseUrl: String = activeBaseUrl): Boolean {
         val lower = url.lowercase(Locale.US)
