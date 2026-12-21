@@ -22,12 +22,14 @@ import java.util.Locale
  * CAPTCHA, ad-verification, or TMDB dependency, returning direct 1080p / 720p / 480p
  * adaptive HLS `.m3u8` streams with Multi-Audio (Hindi, English, Tamil, Telugu, etc.).
  */
-class NetMirrorScraper {
+class NetMirrorScraper(
+    private val baseUrlProvider: () -> String = { FALLBACK_API_BASE }
+) {
     companion object {
         const val SOURCE_NAME = "NetMirror"
         private const val CONFIG_URL =
             "https://raw.githubusercontent.com/SaurabhKaperwan/Utils/refs/heads/main/urls.json"
-        private const val FALLBACK_API_BASE = "https://tv.imgcdn.kim/newtv"
+        const val FALLBACK_API_BASE = "https://tv.imgcdn.kim/newtv"
         const val NETMIRROR_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0 /OS.GatuNewTV v1.0"
         private const val X_REQ_WITH = "NetmirrorNewTV v1.0"
@@ -68,6 +70,10 @@ class NetMirrorScraper {
     private var cachedApiFetchedAt: Long = 0L
 
     private fun resolveApiBase(): String {
+        val overrideUrl = baseUrlProvider().trim().trimEnd('/')
+        if (isSafeHttpUrl(overrideUrl) && overrideUrl != FALLBACK_API_BASE) {
+            return overrideUrl
+        }
         val now = System.currentTimeMillis()
         if (now - cachedApiFetchedAt < 30 * 60_000L && isSafeHttpUrl(cachedApiBase)) {
             return cachedApiBase

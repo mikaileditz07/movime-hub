@@ -103,6 +103,7 @@ class AnimeHubRepository(
 
         fun streamServerPriority(stream: AnimeStream): Int {
             return when {
+                stream.sourceName.equals(PulseHdScraper.SOURCE_NAME, ignoreCase = true) -> 96
                 stream.sourceName.equals(NetMirrorScraper.SOURCE_NAME, ignoreCase = true) -> 92
                 stream.sourceName.equals(FourKHdHubScraper.SOURCE_NAME, ignoreCase = true) -> 88
                 stream.sourceName.equals(SkymoviesHdScraper.SOURCE_NAME, ignoreCase = true) -> 86
@@ -137,6 +138,26 @@ class AnimeHubRepository(
         private set
 
     @Volatile
+    var pulseHdBaseUrl: String = PulseHdScraper.DEFAULT_BASE_URL
+        private set
+
+    @Volatile
+    var fourKHdHubBaseUrl: String = FourKHdHubScraper.DEFAULT_BASE_URL
+        private set
+
+    @Volatile
+    var skymoviesHdBaseUrl: String = SkymoviesHdScraper.DEFAULT_BASE_URL
+        private set
+
+    @Volatile
+    var dramachiBaseUrl: String = DramachiScraper.DEFAULT_BASE_URL
+        private set
+
+    @Volatile
+    var netMirrorApiBaseUrl: String = NetMirrorScraper.FALLBACK_API_BASE
+        private set
+
+    @Volatile
     var lastConfigFetchSucceeded: Boolean = false
         private set
 
@@ -162,17 +183,34 @@ class AnimeHubRepository(
 
     val movieBoxProvider = MovieBoxProvider()
 
-    val fourKHdHubScraper = FourKHdHubScraper()
-    val dramachiScraper = DramachiScraper()
-    val skymoviesHdScraper = SkymoviesHdScraper()
-    val netMirrorScraper = NetMirrorScraper()
+    val pulseHdScraper = PulseHdScraper(
+        baseUrlProvider = { pulseHdBaseUrl }
+    )
+
+    val fourKHdHubScraper = FourKHdHubScraper(
+        baseUrlProvider = { fourKHdHubBaseUrl }
+    )
+    val dramachiScraper = DramachiScraper(
+        baseUrlProvider = { dramachiBaseUrl }
+    )
+    val skymoviesHdScraper = SkymoviesHdScraper(
+        baseUrlProvider = { skymoviesHdBaseUrl }
+    )
+    val netMirrorScraper = NetMirrorScraper(
+        baseUrlProvider = { netMirrorApiBaseUrl }
+    )
 
     fun getScraperDomainsStatus(): List<ScraperDomainInfo> = listOf(
         ScraperDomainInfo("AnimeSalt (Ravok)", "animeSaltBaseUrl", animeSaltBaseUrl, lastConfigFetchSucceeded),
         ScraperDomainInfo("WatchAnimeWorld (Zephyrix)", "watchAnimeWorldBaseUrl", watchAnimeWorldBaseUrl, lastConfigFetchSucceeded),
         ScraperDomainInfo("RareAnimes (WatchNow)", "rareAnimesBaseUrl", baseUrl, lastConfigFetchSucceeded),
         ScraperDomainInfo("HiAnime (Fallback)", "hiAnimeBaseUrl", hiAnimeBaseUrl, lastConfigFetchSucceeded),
-        ScraperDomainInfo("HDHub4u (Movies & Series)", "hdHub4uBaseUrl", hdHub4uBaseUrl, lastConfigFetchSucceeded)
+        ScraperDomainInfo("HDHub4u (Movies & Series)", "hdHub4uBaseUrl", hdHub4uBaseUrl, lastConfigFetchSucceeded),
+        ScraperDomainInfo("PulseHD (1080p HLS)", "pulseHdBaseUrl", pulseHdBaseUrl, lastConfigFetchSucceeded),
+        ScraperDomainInfo("4KHDHub (1080p/4K)", "fourKHdHubBaseUrl", fourKHdHubBaseUrl, lastConfigFetchSucceeded),
+        ScraperDomainInfo("SkymoviesHD (Dual Audio)", "skymoviesHdBaseUrl", skymoviesHdBaseUrl, lastConfigFetchSucceeded),
+        ScraperDomainInfo("Dramachi (K-Drama/Series)", "dramachiBaseUrl", dramachiBaseUrl, lastConfigFetchSucceeded),
+        ScraperDomainInfo("NetMirror (NF/PV/HS)", "netMirrorApiBaseUrl", netMirrorApiBaseUrl, lastConfigFetchSucceeded)
     )
 
     val unifiedMerger = UnifiedAnimeMerger(
@@ -247,6 +285,28 @@ class AnimeHubRepository(
                     data.optString("hdhub4uUrl", "")
                 ).firstOrNull { isSafeHttpUrl(it) }?.trim()?.trimEnd('/').orEmpty()
                 if (cfgHdHub.isNotBlank()) resolvedHdHubBase = cfgHdHub
+
+                listOf(
+                    data.optString("pulseHdBaseUrl", ""),
+                    data.optString("hdPlay4uBaseUrl", ""),
+                    data.optString("hdplay4uBaseUrl", "")
+                ).firstOrNull { isSafeHttpUrl(it) }?.trim()?.trimEnd('/')?.let { pulseHdBaseUrl = it }
+
+                listOf(
+                    data.optString("fourKHdHubBaseUrl", ""),
+                    data.optString("4khdhubBaseUrl", "")
+                ).firstOrNull { isSafeHttpUrl(it) }?.trim()?.trimEnd('/')?.let { fourKHdHubBaseUrl = it }
+
+                listOf(
+                    data.optString("skymoviesHdBaseUrl", ""),
+                    data.optString("skymoviesBaseUrl", "")
+                ).firstOrNull { isSafeHttpUrl(it) }?.trim()?.trimEnd('/')?.let { skymoviesHdBaseUrl = it }
+
+                data.optString("dramachiBaseUrl", "").takeIf { isSafeHttpUrl(it) }?.trim()?.let { dramachiBaseUrl = it }
+                listOf(
+                    data.optString("netMirrorApiBaseUrl", ""),
+                    data.optString("netmirrorBaseUrl", "")
+                ).firstOrNull { isSafeHttpUrl(it) }?.trim()?.trimEnd('/')?.let { netMirrorApiBaseUrl = it }
 
                 customGistLayoutUrl = listOf(
                     data.optString("animeHubLayoutUrl", ""),
@@ -1363,6 +1423,11 @@ class AnimeHubRepository(
                 netMirrorScraper.searchMoviesAndSeries(trimmed)
             }.orEmpty()
         }
+        val pulseHdSearchDeferred = async(Dispatchers.IO) {
+            withTimeoutOrNull(7000L) {
+                pulseHdScraper.searchMoviesAndSeries(trimmed)
+            }.orEmpty()
+        }
         val animeItems = animeSearchDeferred.await()
         val movieItems = movieSearchDeferred.await()
         val movieBoxItems = movieBoxSearchDeferred.await()
@@ -1370,6 +1435,7 @@ class AnimeHubRepository(
         val dramachiItems = dramachiSearchDeferred.await()
         val skymoviesItems = skymoviesSearchDeferred.await()
         val netMirrorItems = netMirrorSearchDeferred.await()
+        val pulseHdItems = pulseHdSearchDeferred.await()
 
         val combinedItems = buildList {
             val scoredAnime = animeItems.map { item ->
@@ -1379,6 +1445,10 @@ class AnimeHubRepository(
             val scoredMovies = movieItems.map { item ->
                 val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title)
                 Triple(item, HDHub4uScraper.SOURCE_NAME, s)
+            }
+            val scoredPulseHd = pulseHdItems.map { item ->
+                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 8
+                Triple(item, PulseHdScraper.SOURCE_NAME, s)
             }
             val scoredNetMirror = netMirrorItems.map { item ->
                 val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 7
@@ -1400,7 +1470,7 @@ class AnimeHubRepository(
                 val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 6
                 Triple(item, MovieBoxProvider.SOURCE_NAME, s)
             }
-            addAll((scoredNetMirror + scoredMovieBox + scoredDramachi + scoredFourKHd + scoredSkymovies + scoredMovies + scoredAnime).sortedByDescending { it.third }.map { it.first to it.second })
+            addAll((scoredPulseHd + scoredNetMirror + scoredMovieBox + scoredDramachi + scoredFourKHd + scoredSkymovies + scoredMovies + scoredAnime).sortedByDescending { it.third }.map { it.first to it.second })
         }
 
         // Step 2: Build cards immediately using scraper sitePoster first, falling back to verified AniList poster
@@ -1409,11 +1479,17 @@ class AnimeHubRepository(
             val isFromFourKHd = originSource == FourKHdHubScraper.SOURCE_NAME
             val isFromSkymovies = originSource == SkymoviesHdScraper.SOURCE_NAME
             val isFromNetMirror = originSource == NetMirrorScraper.SOURCE_NAME
+            val isFromPulseHd = originSource == PulseHdScraper.SOURCE_NAME
             val isFromDramachi = originSource == DramachiScraper.SOURCE_NAME
             val isFromMovieBox = originSource == MovieBoxProvider.SOURCE_NAME
-            val isNonAnimeSource = isFromHdHub || isFromFourKHd || isFromSkymovies || isFromNetMirror || isFromDramachi || isFromMovieBox
+            val isNonAnimeSource = isFromHdHub || isFromFourKHd || isFromSkymovies || isFromNetMirror || isFromPulseHd || isFromDramachi || isFromMovieBox
             val catItem = unifiedMerger.toCatalogItem(saltItem).let { base ->
                 when {
+                    isFromPulseHd -> base.copy(
+                        sourceName = PulseHdScraper.SOURCE_NAME,
+                        isMovieHint = saltItem.type.equals("MOVIE", ignoreCase = true),
+                        isSeriesHint = !saltItem.type.equals("MOVIE", ignoreCase = true)
+                    )
                     isFromNetMirror -> base.copy(
                         sourceName = NetMirrorScraper.SOURCE_NAME,
                         isMovieHint = saltItem.type.equals("MOVIE", ignoreCase = true),
@@ -1600,6 +1676,7 @@ class AnimeHubRepository(
         val currentUrl = entry.item.url.trim()
         val currentExtras = entry.item.extraSourceUrls
         if (MovieBoxProvider.isMovieBoxUrl(currentUrl) ||
+            PulseHdScraper.isPulseHdUrl(currentUrl) ||
             NetMirrorScraper.isNetMirrorUrl(currentUrl) ||
             FourKHdHubScraper.is4kHdHubUrl(currentUrl) ||
             SkymoviesHdScraper.isSkymoviesUrl(currentUrl) ||
@@ -1676,6 +1753,7 @@ class AnimeHubRepository(
         episodeCount: Int = 0
     ): Triple<Map<Int, AnimeSeason>, List<String>, Boolean> = withContext(Dispatchers.IO) {
         val details = when {
+            PulseHdScraper.isPulseHdUrl(postUrl) -> pulseHdScraper.fetchDetails(postUrl)
             NetMirrorScraper.isNetMirrorUrl(postUrl) -> netMirrorScraper.fetchDetails(postUrl)
             MovieBoxProvider.isMovieBoxUrl(postUrl) -> movieBoxProvider.fetchAnimeSaltDetails(postUrl)
             DramachiScraper.isDramachiUrl(postUrl) -> dramachiScraper.fetchDetails(postUrl)
@@ -1780,6 +1858,32 @@ class AnimeHubRepository(
         val queryTitle = cleanTitle.ifBlank { activeRawPostTitle }
         val targetEpNum = episode.epNum.coerceAtLeast(1)
 
+        // Direct PulseHD Movie / Web-Series episode resolution (fast native 1080p/720p Multi-Audio HLS + all backup servers)
+        if (PulseHdScraper.isPulseHdUrl(primaryEpUrl)) {
+            val phDef = async {
+                withTimeoutOrNull(14000L) {
+                    pulseHdScraper.resolveEpisodeStreams(primaryEpUrl)
+                }.orEmpty()
+            }
+            val nmDef = if (queryTitle.isNotBlank()) {
+                async { netMirrorScraper.resolveByTitle(queryTitle, seasonNumber, targetEpNum, isMovie) }
+            } else null
+            val fkDef = if (queryTitle.isNotBlank()) {
+                async { fetchFourKHdHubServerByTitle(queryTitle, seasonNumber, targetEpNum) }
+            } else null
+            val skyDef = if (queryTitle.isNotBlank() && (isMovie || targetEpNum <= 1)) {
+                async { fetchSkymoviesHdServerByTitle(queryTitle) }
+            } else null
+            val drDef = if (queryTitle.isNotBlank()) {
+                async { fetchDramachiServerByTitle(queryTitle, seasonNumber, targetEpNum) }
+            } else null
+            val mbDef = if (queryTitle.isNotBlank()) {
+                async { fetchMovieBoxServerByTitle(queryTitle, seasonNumber, targetEpNum) }
+            } else null
+            val combined = phDef.await() + nmDef?.await().orEmpty() + listOfNotNull(fkDef?.await()) + skyDef?.await().orEmpty() + drDef?.await().orEmpty() + mbDef?.await().orEmpty()
+            return@coroutineScope finalizeResolvedStreams(combined)
+        }
+
         // Direct NetMirror Movie / Web-Series episode resolution (1080p/720p Multi-Audio HLS + all backup servers)
         if (NetMirrorScraper.isNetMirrorUrl(primaryEpUrl)) {
             val nmDef = async {
@@ -1870,6 +1974,13 @@ class AnimeHubRepository(
                     movieBoxProvider.resolveEpisodeStreams(primaryEpUrl)
                 }.orEmpty()
             }
+            val phDef = if (queryTitle.isNotBlank()) {
+                async {
+                    withTimeoutOrNull(11000L) {
+                        pulseHdScraper.resolveByTitle(queryTitle, seasonNumber, targetEpNum, isMovie)
+                    }.orEmpty()
+                }
+            } else null
             val nmDef = if (queryTitle.isNotBlank()) {
                 async { netMirrorScraper.resolveByTitle(queryTitle, seasonNumber, targetEpNum, isMovie) }
             } else null
@@ -1887,6 +1998,7 @@ class AnimeHubRepository(
             } else null
 
             val mbStreams = mbDef.await()
+            val phStreams = phDef?.await().orEmpty()
             val nmStreams = nmDef?.await().orEmpty()
             val fkStream = fkDef?.await()
             val skyStreams = skyDef?.await().orEmpty()
@@ -1895,9 +2007,9 @@ class AnimeHubRepository(
             val mbIsPreviewOnly = mbStreams.isEmpty() || mbStreams.all { it.label.contains("Preview", ignoreCase = true) }
 
             val combined = when {
-                mbIsPreviewOnly && fkStream != null -> nmStreams + listOf(fkStream) + skyStreams + drStreams + hdStreams + mbStreams
-                fkStream != null -> nmStreams + listOf(fkStream) + skyStreams + drStreams + mbStreams + hdStreams
-                else -> nmStreams + skyStreams + drStreams + mbStreams + hdStreams
+                mbIsPreviewOnly && fkStream != null -> phStreams + nmStreams + listOf(fkStream) + skyStreams + drStreams + hdStreams + mbStreams
+                fkStream != null -> phStreams + nmStreams + listOf(fkStream) + skyStreams + drStreams + mbStreams + hdStreams
+                else -> phStreams + nmStreams + skyStreams + drStreams + mbStreams + hdStreams
             }
             return@coroutineScope finalizeResolvedStreams(combined)
         }
@@ -2479,6 +2591,7 @@ class AnimeHubRepository(
         }
 
         if (stream.sourceName.equals(MovieBoxProvider.SOURCE_NAME, ignoreCase = true) ||
+            stream.sourceName.equals(PulseHdScraper.SOURCE_NAME, ignoreCase = true) ||
             stream.sourceName.equals(NetMirrorScraper.SOURCE_NAME, ignoreCase = true) ||
             stream.sourceName.equals(FourKHdHubScraper.SOURCE_NAME, ignoreCase = true) ||
             stream.sourceName.equals(SkymoviesHdScraper.SOURCE_NAME, ignoreCase = true) ||
@@ -2726,12 +2839,14 @@ class AnimeHubRepository(
         val url = entry.item.url
         val src = entry.item.sourceName
         if (MovieBoxProvider.isMovieBoxUrl(url) ||
+            PulseHdScraper.isPulseHdUrl(url) ||
             NetMirrorScraper.isNetMirrorUrl(url) ||
             DramachiScraper.isDramachiUrl(url) ||
             SkymoviesHdScraper.isSkymoviesUrl(url) ||
             hdHub4uScraper.matchesUrl(url) ||
             FourKHdHubScraper.is4kHdHubUrl(url) ||
             src.equals(MovieBoxProvider.SOURCE_NAME, ignoreCase = true) ||
+            src.equals(PulseHdScraper.SOURCE_NAME, ignoreCase = true) ||
             src.equals(NetMirrorScraper.SOURCE_NAME, ignoreCase = true) ||
             src.equals(DramachiScraper.SOURCE_NAME, ignoreCase = true) ||
             src.equals(SkymoviesHdScraper.SOURCE_NAME, ignoreCase = true) ||
@@ -2895,6 +3010,7 @@ class AnimeHubRepository(
                         isMovieHint = wantMovie,
                         isSeriesHint = !wantMovie,
                         sourceName = when {
+                            PulseHdScraper.isPulseHdUrl(rawItem.url) -> PulseHdScraper.SOURCE_NAME
                             NetMirrorScraper.isNetMirrorUrl(rawItem.url) -> NetMirrorScraper.SOURCE_NAME
                             MovieBoxProvider.isMovieBoxUrl(rawItem.url) -> MovieBoxProvider.SOURCE_NAME
                             DramachiScraper.isDramachiUrl(rawItem.url) -> DramachiScraper.SOURCE_NAME
