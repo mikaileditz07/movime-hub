@@ -2475,14 +2475,14 @@ class AnimeHubRepository(
             queryTitle.substringBefore("(").substringBefore("[").substringBefore("|")
         ).ifBlank { queryTitle.substringBefore("(").substringBefore("[").trim() }
         if (cleanQ.isBlank()) return null
-        return withTimeoutOrNull(20000L) {
+        return withTimeoutOrNull(10000L) {
             val results = fourKHdHubScraper.searchMoviesAndSeries(cleanQ).ifEmpty {
                 val shortQ = cleanQ.split(" ").filter { it.isNotBlank() }.take(3).joinToString(" ")
                 if (shortQ.isNotBlank() && shortQ != cleanQ) fourKHdHubScraper.searchMoviesAndSeries(shortQ) else emptyList()
             }
             val cand = results.firstOrNull {
-                UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 60
-            } ?: results.firstOrNull() ?: return@withTimeoutOrNull null
+                UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 68
+            } ?: return@withTimeoutOrNull null
             val details = fourKHdHubScraper.fetchDetails(cand.url) ?: return@withTimeoutOrNull null
             val epUrl = if (details.type.equals("MOVIE", ignoreCase = true)) {
                 details.episodes.firstOrNull()?.url.orEmpty()
@@ -2507,14 +2507,14 @@ class AnimeHubRepository(
             queryTitle.substringBefore("(").substringBefore("[").substringBefore("|")
         ).ifBlank { queryTitle.substringBefore("(").substringBefore("[").trim() }
         if (cleanQ.isBlank()) return emptyList()
-        return withTimeoutOrNull(14000L) {
+        return withTimeoutOrNull(8500L) {
             val results = dramachiScraper.searchMoviesAndSeries(cleanQ).ifEmpty {
                 val shortQ = cleanQ.split(" ").filter { it.isNotBlank() }.take(3).joinToString(" ")
                 if (shortQ.isNotBlank() && shortQ != cleanQ) dramachiScraper.searchMoviesAndSeries(shortQ) else emptyList()
             }
             val cand = results.firstOrNull {
-                UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 62
-            } ?: results.firstOrNull() ?: return@withTimeoutOrNull emptyList()
+                UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 68
+            } ?: return@withTimeoutOrNull emptyList()
             val details = dramachiScraper.fetchDetails(cand.url) ?: return@withTimeoutOrNull emptyList()
             val epUrl = if (details.type.equals("MOVIE", ignoreCase = true)) {
                 details.episodes.firstOrNull()?.url.orEmpty()
@@ -2533,11 +2533,11 @@ class AnimeHubRepository(
             queryTitle.substringBefore("(").substringBefore("[").substringBefore("|")
         ).ifBlank { queryTitle.substringBefore("(").substringBefore("[").trim() }
         if (cleanQ.isBlank()) return emptyList()
-        return withTimeoutOrNull(20000L) {
+        return withTimeoutOrNull(9000L) {
             val results = skymoviesHdScraper.searchMoviesAndSeries(cleanQ)
             val cand = results.firstOrNull {
-                UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 50
-            } ?: results.firstOrNull() ?: return@withTimeoutOrNull emptyList()
+                UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 65
+            } ?: return@withTimeoutOrNull emptyList()
             skymoviesHdScraper.resolveEpisodeStreams(SkymoviesHdScraper.encodeEpisodeUrl(cand.url))
         }.orEmpty()
     }
@@ -2551,11 +2551,11 @@ class AnimeHubRepository(
             queryTitle.substringBefore("(").substringBefore("[").substringBefore("|")
         ).ifBlank { queryTitle.substringBefore("(").substringBefore("[").trim() }
         if (cleanQ.isBlank()) return emptyList()
-        return withTimeoutOrNull(18000L) {
+        return withTimeoutOrNull(8500L) {
             val results = hdHub4uScraper.searchMoviesAndSeries(cleanQ)
             val cand = results.firstOrNull {
-                UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 60
-            } ?: results.firstOrNull() ?: return@withTimeoutOrNull emptyList()
+                UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 68
+            } ?: return@withTimeoutOrNull emptyList()
             val det = hdHub4uScraper.fetchDetails(cand.url) ?: return@withTimeoutOrNull emptyList()
             val ep = det.episodes.firstOrNull {
                 (it.number.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 1) == targetEpNum &&
@@ -2887,11 +2887,15 @@ class AnimeHubRepository(
             if (currentFranchise.isNotBlank()) add(currentFranchise)
         }
 
+        val maxReleasedYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
         val candidatePool = LinkedHashMap<String, EnrichedAnimeEntry>()
         if (kindKey == "movie" || kindKey == "series") {
             val wantMovie = kindKey == "movie"
             for (cached in enrichedCatalogCache.values) {
                 if (!isLiveActionEntry(cached) || cached.isMovie != wantMovie) continue
+                if (cached.posterUrl.isBlank()) continue
+                val yr = cached.meta?.year?.filter { it.isDigit() }?.take(4)?.toIntOrNull()
+                if (yr != null && yr > maxReleasedYear) continue
                 val fKey = getAnimeFranchiseKey(cached.item.rawTitle)
                 if (fKey.isBlank() || fKey in seenFranchises) continue
                 candidatePool.putIfAbsent(fKey, cached)
@@ -2960,9 +2964,13 @@ class AnimeHubRepository(
         // Strictly match Media Type: Movies -> Movies only, Web-Series -> Web-Series only (NEVER Anime!)
         if (kindKey == "movie" || kindKey == "series") {
             val wantMovie = kindKey == "movie"
+            val maxReleasedYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
             val liveCandidates = LinkedHashMap<String, EnrichedAnimeEntry>()
             for (cached in enrichedCatalogCache.values) {
                 if (!isLiveActionEntry(cached) || cached.isMovie != wantMovie) continue
+                if (cached.posterUrl.isBlank()) continue
+                val yr = cached.meta?.year?.filter { it.isDigit() }?.take(4)?.toIntOrNull()
+                if (yr != null && yr > maxReleasedYear) continue
                 val fKey = getAnimeFranchiseKey(cached.item.rawTitle)
                 if (fKey.isBlank() || fKey in seenFranchises) continue
                 liveCandidates.putIfAbsent(fKey, cached)
@@ -2985,18 +2993,22 @@ class AnimeHubRepository(
 
                 val fetchedLists = queries.map { q ->
                     async {
-                        val nm = withTimeoutOrNull(6500L) { netMirrorScraper.searchMoviesAndSeries(q) }.orEmpty()
-                        val fk = withTimeoutOrNull(7000L) { fourKHdHubScraper.searchMoviesAndSeries(q) }.orEmpty()
-                        val dr = withTimeoutOrNull(7000L) { dramachiScraper.searchMoviesAndSeries(q) }.orEmpty()
-                        val hd = withTimeoutOrNull(7000L) { hdHub4uScraper.searchMoviesAndSeries(q) }.orEmpty()
-                        val mb = withTimeoutOrNull(7000L) { movieBoxProvider.searchCatalogItems(q) }.orEmpty()
-                        nm + fk + dr + hd + mb
+                        val ph = withTimeoutOrNull(5500L) { pulseHdScraper.searchMoviesAndSeries(q) }.orEmpty()
+                        val fk = withTimeoutOrNull(6000L) { fourKHdHubScraper.searchMoviesAndSeries(q) }.orEmpty()
+                        val dr = withTimeoutOrNull(6000L) { dramachiScraper.searchMoviesAndSeries(q) }.orEmpty()
+                        val hd = withTimeoutOrNull(6000L) { hdHub4uScraper.searchMoviesAndSeries(q) }.orEmpty()
+                        val mb = withTimeoutOrNull(6000L) { movieBoxProvider.searchCatalogItems(q) }.orEmpty()
+                        ph + fk + dr + hd + mb
                     }
                 }.awaitAll().flatten()
 
                 for (rawItem in fetchedLists) {
                     val itemIsMovie = rawItem.type.equals("MOVIE", ignoreCase = true)
                     if (itemIsMovie != wantMovie) continue
+                    // Skip items without posters or unreleased future movies (e.g. 2027 Avengers: Secret Wars)
+                    if (rawItem.imageUrl.isBlank()) continue
+                    val yr = rawItem.year.filter { it.isDigit() }.take(4).toIntOrNull()
+                    if (yr != null && yr > maxReleasedYear) continue
                     val fKey = getAnimeFranchiseKey(rawItem.title)
                     if (fKey.isBlank() || fKey in seenFranchises) continue
                     val catItem = AnimeCatalogItem(

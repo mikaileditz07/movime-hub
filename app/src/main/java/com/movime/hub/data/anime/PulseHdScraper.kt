@@ -373,8 +373,8 @@ class PulseHdScraper(
 
         val candidates = searchMoviesAndSeries(cleanQ)
         val best = candidates.firstOrNull {
-            UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 65
-        } ?: candidates.firstOrNull() ?: return@withContext emptyList()
+            UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 68
+        } ?: return@withContext emptyList()
 
         val isSeries = !isMovieHint && best.type.equals("SERIES", true)
         if (isSeries) {

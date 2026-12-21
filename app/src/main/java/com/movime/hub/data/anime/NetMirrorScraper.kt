@@ -305,6 +305,21 @@ class NetMirrorScraper(
         val m3u8Body = withTimeoutOrNull(2500L) {
             fetchTextWithHeaders(videoLink, streamHeaders)
         }.orEmpty()
+        // Detect NetMirror rate-limit warning ("Too Many Requests in Short Period of Time")
+        val lowM3u8 = m3u8Body.lowercase(Locale.US)
+        if (lowM3u8.contains("too many") || lowM3u8.contains("abuse") || lowM3u8.contains("rate limit") ||
+            lowM3u8.contains("netmirror.app")
+        ) {
+            return@withContext emptyList()
+        }
+        if (m3u8Body.contains("#EXTINF:", ignoreCase = true)) {
+            val totalSec = Regex("""#EXTINF:([0-9.]+)""")
+                .findAll(m3u8Body)
+                .sumOf { it.groupValues[1].toDoubleOrNull() ?: 0.0 }
+            if (totalSec in 590.0..610.0) {
+                return@withContext emptyList()
+            }
+        }
         val parsedLangs = parseHlsAudioLanguages(m3u8Body).ifEmpty { listOf("Hindi", "English") }
 
         val ottLabel = when (ott) {
