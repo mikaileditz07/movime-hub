@@ -111,7 +111,8 @@ class PulseHdScraper(
                 watchPath.startsWith("/") -> "$activeBaseUrl$watchPath"
                 else -> "$activeBaseUrl/$watchPath"
             }
-            val title = it.optString("title", "").trim().ifBlank { continue }
+            val title = it.optString("title", "").trim()
+            if (title.isBlank()) continue
             val poster = normalizePoster(
                 it.optString("poster_url").ifBlank { it.optString("poster").ifBlank { it.optString("poster_path") } },
                 "w500"
