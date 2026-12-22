@@ -342,6 +342,10 @@ class PulseHdScraper(
             }
         }
 
+        // Fetch m3u8 to parse available qualities
+        val qualityLabel = fetchAndParseQuality(primaryUrl, headers)
+        val qualityVariants = parseQualityVariants(primaryUrl, headers)
+
         listOf(
             AnimeStream(
                 label = SOURCE_NAME,
@@ -353,7 +357,8 @@ class PulseHdScraper(
                 embedPageUrl = pageUrl,
                 userAgent = STREAM_UA,
                 sourceName = SOURCE_NAME,
-                qualityLabel = "1080P",
+                qualityLabel = qualityLabel,
+                qualityVariants = qualityVariants,
                 headers = headers,
                 backupEmbedUrls = backupUrls
             )
@@ -558,5 +563,78 @@ class PulseHdScraper(
             sb.append(HEX_DIGITS[v and 0x0F])
         }
         return sb.toString()
+    }
+
+    private fun fetchAndParseQuality(m3u8Url: String, headers: Map<String, String>): String {
+        val m3u8Body = try {
+            val req = Request.Builder()
+                .url(m3u8Url)
+                .get()
+                headers.forEach { (k, v) -> builder.header(k, v) }
+                .build()
+            AnimeStreamResolver.ipv4HttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return "AUTO"
+                resp.body?.string().orEmpty()
+            }
+        } catch (_: Throwable) {
+            return "AUTO"
+        }
+        if (m3u8Body.isBlank()) return "AUTO"
+        val has1080 = m3u8Body.contains("1920x1080") || m3u8Body.contains("RESOLUTION=1920x1080") || m3u8Body.contains("1080p")
+        val has720 = m3u8Body.contains("1280x720") || m3u8Body.contains("RESOLUTION=1280x720") || m3u8Body.contains("720p")
+        val has480 = m3u8Body.contains("854x480") || m3u8Body.contains("RESOLUTION=854x480") || m3u8Body.contains("480p")
+        return when {
+            has1080 -> "1080P"
+            has720 -> "720P"
+            has480 -> "480P"
+            else -> "AUTO"
+        }
+    }
+
+    private fun parseQualityVariants(m3u8Url: String, headers: Map<String, String>): List<AnimeStreamQualityVariant> {
+        val m3u8Body = try {
+            val req = Request.Builder()
+                .url(m3u8Url)
+                .get()
+                headers.forEach { (k, v) -> builder.header(k, v) }
+                .build()
+            AnimeStreamResolver.ipv4HttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                resp.body?.string().orEmpty()
+            }
+        } catch (_: Throwable) {
+            return emptyList()
+        }
+        if (m3u8Body.isBlank()) return emptyList()
+        val variants = mutableListOf<AnimeStreamQualityVariant>()
+        val lines = m3u8Body.lines().toList()
+        var currentUrl = ""
+        for (i in lines.indices) {
+            val line = lines[i].trim()
+            if (line.startsWith("#EXT-X-STREAM-INF:")) {
+                val resMatch = Regex("""RESOLUTION=(\d+)x(\d+)""").find(line)
+                val qualityLabel = when {
+                    resMatch != null && resMatch.groupValues[1].toIntOrNull() ?: 0 >= 1920 -> "1080P"
+                    resMatch != null && resMatch.groupValues[1].toIntOrNull() ?: 0 >= 1280 -> "720P"
+                    resMatch != null && resMatch.groupValues[1].toIntOrNull() ?: 0 >= 854 -> "480P"
+                    else -> "AUTO"
+                }
+                if (i + 1 < lines.size) {
+                    currentUrl = lines[i + 1].trim()
+                    if (currentUrl.startsWith("http", true)) {
+                        val langMatch = Regex("""#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*NAME=\"([^\"]+)\""", RegexOption.IGNORE_CASE).find(line)
+                        val lang = langMatch?.groupValues?.getOrNull(1) ?: "Multi"
+                        variants.add(AnimeStreamQualityVariant(
+                            label = qualityLabel,
+                            url = currentUrl,
+                            headers = headers,
+                            language = lang,
+                            isHls = true
+                        ))
+                    }
+                }
+            }
+        }
+        return variants.distinctBy { "${it.label}|${it.url}" }.sortedByDescending { it.label }
     }
 }
