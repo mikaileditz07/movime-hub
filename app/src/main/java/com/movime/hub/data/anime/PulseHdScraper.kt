@@ -5,6 +5,7 @@ import android.util.Base64
 import com.movime.hub.model.AnimeStream
 import com.movime.hub.model.AnimeStreamKind
 import com.movime.hub.model.AnimeStreamType
+import com.movime.hub.model.AnimeStreamQualityVariant
 import com.movime.hub.model.isSafeHttpUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -567,12 +568,12 @@ class PulseHdScraper(
 
     private fun fetchAndParseQuality(m3u8Url: String, headers: Map<String, String>): String {
         val m3u8Body = try {
-            val req = Request.Builder()
+            val builder = Request.Builder()
                 .url(m3u8Url)
                 .get()
-                headers.forEach { (k, v) -> req.header(k, v) }
-                .build()
-            AnimeStreamResolver.ipv4HttpClient.newCall(req).execute().use { resp ->
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            val request = builder.build()
+            AnimeStreamResolver.ipv4HttpClient.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) return "AUTO"
                 resp.body?.string().orEmpty()
             }
@@ -593,12 +594,12 @@ class PulseHdScraper(
 
     private fun parseQualityVariants(m3u8Url: String, headers: Map<String, String>): List<AnimeStreamQualityVariant> {
         val m3u8Body = try {
-            val req = Request.Builder()
+            val builder = Request.Builder()
                 .url(m3u8Url)
                 .get()
-                headers.forEach { (k, v) -> req.header(k, v) }
-                .build()
-            AnimeStreamResolver.ipv4HttpClient.newCall(req).execute().use { resp ->
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            val request = builder.build()
+            AnimeStreamResolver.ipv4HttpClient.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
                 resp.body?.string().orEmpty()
             }

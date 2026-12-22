@@ -151,6 +151,10 @@ class AnimeHubRepository(
         private set
 
     @Volatile
+    var netMirrorBaseUrl: String = NetMirrorScraper.FALLBACK_API_BASE
+        private set
+
+    @Volatile
     var lastConfigFetchSucceeded: Boolean = false
         private set
 
@@ -188,6 +192,10 @@ class AnimeHubRepository(
         baseUrlProvider = { dramachiBaseUrl }
     )
 
+    val netMirrorScraper = NetMirrorScraper(
+        baseUrlProvider = { netMirrorBaseUrl }
+    )
+
     fun getScraperDomainsStatus(): List<ScraperDomainInfo> = listOf(
         ScraperDomainInfo("AnimeSalt (Ravok)", "animeSaltBaseUrl", animeSaltBaseUrl, lastConfigFetchSucceeded),
         ScraperDomainInfo("WatchAnimeWorld (Zephyrix)", "watchAnimeWorldBaseUrl", watchAnimeWorldBaseUrl, lastConfigFetchSucceeded),
@@ -196,7 +204,8 @@ class AnimeHubRepository(
         ScraperDomainInfo("HDHub4u (Movies & Series)", "hdHub4uBaseUrl", hdHub4uBaseUrl, lastConfigFetchSucceeded),
         ScraperDomainInfo("PulseHD (1080p HLS)", "pulseHdBaseUrl", pulseHdBaseUrl, lastConfigFetchSucceeded),
         ScraperDomainInfo("SkymoviesHD (Dual Audio)", "skymoviesHdBaseUrl", skymoviesHdBaseUrl, lastConfigFetchSucceeded),
-        ScraperDomainInfo("Dramachi (K-Drama/Series)", "dramachiBaseUrl", dramachiBaseUrl, lastConfigFetchSucceeded)
+        ScraperDomainInfo("Dramachi (K-Drama/Series)", "dramachiBaseUrl", dramachiBaseUrl, lastConfigFetchSucceeded),
+        ScraperDomainInfo("NetMirror (OTT Multi-Audio)", "netMirrorBaseUrl", netMirrorBaseUrl, lastConfigFetchSucceeded)
     )
 
     val unifiedMerger = UnifiedAnimeMerger(
@@ -285,6 +294,8 @@ class AnimeHubRepository(
 
                 data.optString("dramachiBaseUrl", "").takeIf { isSafeHttpUrl(it) }?.trim()?.let { dramachiBaseUrl = it }
 
+                data.optString("netMirrorBaseUrl", "").takeIf { isSafeHttpUrl(it) }?.trim()?.let { netMirrorBaseUrl = it }
+
                 customGistLayoutUrl = listOf(
                     data.optString("animeHubLayoutUrl", ""),
                     data.optString("gistRawUrl", ""),
@@ -300,6 +311,7 @@ class AnimeHubRepository(
         watchAnimeWorldBaseUrl = resolvedWatchWorldBase
         hiAnimeBaseUrl = resolvedHiAnimeBase
         hdHub4uBaseUrl = resolvedHdHubBase
+        netMirrorBaseUrl = NetMirrorScraper.FALLBACK_API_BASE
 
         var remoteLayoutJson: JSONObject? = null
         var isSyncedWithAdminGist = false
