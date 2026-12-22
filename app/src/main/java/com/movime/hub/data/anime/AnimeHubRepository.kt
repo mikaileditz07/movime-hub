@@ -143,6 +143,14 @@ class AnimeHubRepository(
         private set
 
     @Volatile
+    var skymoviesHdBaseUrl: String = SkymoviesHdScraper.FALLBACK_BASE_URL
+        private set
+
+    @Volatile
+    var dramachiBaseUrl: String = DramachiScraper.FALLBACK_BASE_URL
+        private set
+
+    @Volatile
     var lastConfigFetchSucceeded: Boolean = false
         private set
 
@@ -170,6 +178,14 @@ class AnimeHubRepository(
 
     val pulseHdScraper = PulseHdScraper(
         baseUrlProvider = { pulseHdBaseUrl }
+    )
+
+    val skymoviesHdScraper = SkymoviesHdScraper(
+        baseUrlProvider = { skymoviesHdBaseUrl }
+    )
+
+    val dramachiScraper = DramachiScraper(
+        baseUrlProvider = { dramachiBaseUrl }
     )
 
     fun getScraperDomainsStatus(): List<ScraperDomainInfo> = listOf(

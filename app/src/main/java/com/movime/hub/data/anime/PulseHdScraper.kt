@@ -570,7 +570,7 @@ class PulseHdScraper(
             val req = Request.Builder()
                 .url(m3u8Url)
                 .get()
-                headers.forEach { (k, v) -> builder.header(k, v) }
+                headers.forEach { (k, v) -> req.header(k, v) }
                 .build()
             AnimeStreamResolver.ipv4HttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return "AUTO"
@@ -596,7 +596,7 @@ class PulseHdScraper(
             val req = Request.Builder()
                 .url(m3u8Url)
                 .get()
-                headers.forEach { (k, v) -> builder.header(k, v) }
+                headers.forEach { (k, v) -> req.header(k, v) }
                 .build()
             AnimeStreamResolver.ipv4HttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
