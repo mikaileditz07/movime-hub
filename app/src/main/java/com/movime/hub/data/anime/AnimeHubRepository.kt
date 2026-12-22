@@ -143,11 +143,11 @@ class AnimeHubRepository(
         private set
 
     @Volatile
-    var skymoviesHdBaseUrl: String = SkymoviesHdScraper.FALLBACK_BASE_URL
+    var skymoviesHdBaseUrl: String = SkymoviesHdScraper.DEFAULT_BASE_URL
         private set
 
     @Volatile
-    var dramachiBaseUrl: String = DramachiScraper.FALLBACK_BASE_URL
+    var dramachiBaseUrl: String = DramachiScraper.DEFAULT_BASE_URL
         private set
 
     @Volatile
@@ -1385,11 +1385,21 @@ class AnimeHubRepository(
                 pulseHdScraper.searchMoviesAndSeries(trimmed)
             }.orEmpty()
         }
+        val skymoviesSearchDeferred = async(Dispatchers.IO) {
+            withTimeoutOrNull(8000L) {
+                skymoviesHdScraper.searchMoviesAndSeries(trimmed)
+            }.orEmpty()
+        }
+        val dramachiSearchDeferred = async(Dispatchers.IO) {
+            withTimeoutOrNull(7500L) {
+                dramachiScraper.searchMoviesAndSeries(trimmed)
+            }.orEmpty()
+        }
         val animeItems = animeSearchDeferred.await()
         val movieItems = movieSearchDeferred.await()
         val movieBoxItems = movieBoxSearchDeferred.await()
-        val dramachiItems = dramachiSearchDeferred.await()
         val skymoviesItems = skymoviesSearchDeferred.await()
+        val dramachiItems = dramachiSearchDeferred.await()
         val pulseHdItems = pulseHdSearchDeferred.await()
 
         val combinedItems = buildList {
@@ -1404,10 +1414,6 @@ class AnimeHubRepository(
             val scoredPulseHd = pulseHdItems.map { item ->
                 val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 8
                 Triple(item, PulseHdScraper.SOURCE_NAME, s)
-            }
-            val scoredNetMirror = netMirrorItems.map { item ->
-                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 7
-                Triple(item, NetMirrorScraper.SOURCE_NAME, s)
             }
             val scoredSkymovies = skymoviesItems.map { item ->
                 val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 4
