@@ -35,6 +35,18 @@ class PulseHdScraper(
         private const val STREAM_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+        fun normalizeResolutionLabel(width: Int, height: Int): String {
+            return when {
+                width >= 3200 || height >= 1800 -> "4K"
+                width >= 2200 || height >= 1200 -> "1440P"
+                width >= 1600 || height >= 750 -> "1080P"
+                width >= 1000 || height >= 500 -> "720P"
+                width >= 640 || height >= 280 -> "480P"
+                height > 0 -> "360P"
+                else -> "AUTO"
+            }
+        }
+
         fun isPulseHdUrl(url: String?): Boolean {
             if (url.isNullOrBlank()) return false
             val l = url.lowercase(Locale.US)
@@ -581,13 +593,32 @@ class PulseHdScraper(
             return "AUTO"
         }
         if (m3u8Body.isBlank()) return "AUTO"
-        val has1080 = m3u8Body.contains("1920x1080") || m3u8Body.contains("RESOLUTION=1920x1080") || m3u8Body.contains("1080p")
-        val has720 = m3u8Body.contains("1280x720") || m3u8Body.contains("RESOLUTION=1280x720") || m3u8Body.contains("720p")
-        val has480 = m3u8Body.contains("854x480") || m3u8Body.contains("RESOLUTION=854x480") || m3u8Body.contains("480p")
+        var maxLabel = "AUTO"
+        var maxRank = 0
+        val resRegex = Regex("""RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE)
+        for (m in resRegex.findAll(m3u8Body)) {
+            val w = m.groupValues[1].toIntOrNull() ?: 0
+            val h = m.groupValues[2].toIntOrNull() ?: 0
+            val lbl = normalizeResolutionLabel(w, h)
+            val rank = when (lbl) {
+                "4K" -> 2160
+                "1440P" -> 1440
+                "1080P" -> 1080
+                "720P" -> 720
+                "480P" -> 480
+                "360P" -> 360
+                else -> 0
+            }
+            if (rank > maxRank) {
+                maxRank = rank
+                maxLabel = lbl
+            }
+        }
+        if (maxRank > 0) return maxLabel
         return when {
-            has1080 -> "1080P"
-            has720 -> "720P"
-            has480 -> "480P"
+            m3u8Body.contains("1080p", ignoreCase = true) -> "1080P"
+            m3u8Body.contains("720p", ignoreCase = true) -> "720P"
+            m3u8Body.contains("480p", ignoreCase = true) -> "480P"
             else -> "AUTO"
         }
     }
@@ -613,21 +644,25 @@ class PulseHdScraper(
         for (i in lines.indices) {
             val line = lines[i].trim()
             if (line.startsWith("#EXT-X-STREAM-INF:")) {
-                val resMatch = Regex("""RESOLUTION=(\d+)x(\d+)""").find(line)
-                val qualityLabel = when {
-                    resMatch != null && resMatch.groupValues[1].toIntOrNull() ?: 0 >= 1920 -> "1080P"
-                    resMatch != null && resMatch.groupValues[1].toIntOrNull() ?: 0 >= 1280 -> "720P"
-                    resMatch != null && resMatch.groupValues[1].toIntOrNull() ?: 0 >= 854 -> "480P"
-                    else -> "AUTO"
-                }
+                val resMatch = Regex("""RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE).find(line)
+                val w = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                val h = resMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+                val qualityLabel = normalizeResolutionLabel(w, h)
                 if (i + 1 < lines.size) {
-                    currentUrl = lines[i + 1].trim()
-                    if (currentUrl.startsWith("http", true)) {
+                    val rawNext = lines[i + 1].trim()
+                    val resolvedUrl = when {
+                        rawNext.startsWith("http", true) -> rawNext
+                        rawNext.isNotBlank() && !rawNext.startsWith("#") -> runCatching {
+                            java.net.URI(m3u8Url).resolve(rawNext).toString()
+                        }.getOrDefault("")
+                        else -> ""
+                    }
+                    if (resolvedUrl.startsWith("http", true)) {
                         val langMatch = Regex("""#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*NAME=\"([^\"]+)\""", RegexOption.IGNORE_CASE).find(line)
                         val lang = langMatch?.groupValues?.getOrNull(1) ?: "Multi"
                         variants.add(AnimeStreamQualityVariant(
                             label = qualityLabel,
-                            url = currentUrl,
+                            url = resolvedUrl,
                             headers = headers,
                             language = lang,
                             isHls = true
@@ -636,6 +671,16 @@ class PulseHdScraper(
                 }
             }
         }
-        return variants.distinctBy { "${it.label}|${it.url}" }.sortedByDescending { it.label }
+        return variants.distinctBy { "${it.label}|${it.language}" }.sortedByDescending {
+            when (it.label) {
+                "4K" -> 2160
+                "1440P" -> 1440
+                "1080P" -> 1080
+                "720P" -> 720
+                "480P" -> 480
+                "360P" -> 360
+                else -> 0
+            }
+        }
     }
 }

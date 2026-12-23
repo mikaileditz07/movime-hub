@@ -2,6 +2,7 @@ package com.movime.hub.ui.anime
 
 import com.movime.hub.data.anime.AnimeStreamResolver
 import com.movime.hub.data.anime.HDHub4uScraper
+import com.movime.hub.data.anime.PulseHdScraper
 import com.movime.hub.data.settings.AppSettingsRepository
 import com.movime.hub.model.ScreenFitOption
 import android.annotation.SuppressLint
@@ -157,6 +158,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -1013,12 +1015,37 @@ private fun LumiNativeProVideoPlayer(
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
+        val msFactory = DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory)
+        val prefAudioStr = preferredAudioLanguage?.trim().orEmpty()
+        val syncedExternalAudioUrl = stream.audioTrackMap.entries
+            .firstOrNull { (k, u) ->
+                u.isNotBlank() && u != activePlayUrl &&
+                    ((prefAudioStr.isNotBlank() && k.contains(prefAudioStr, ignoreCase = true)) ||
+                        k.contains("MovieBox Sync", ignoreCase = true))
+            }?.value ?: stream.audioTrackUrl.takeIf { it.isNotBlank() && it != activePlayUrl }.orEmpty()
+
         ExoPlayer.Builder(context)
             .setLoadControl(smoothLoadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(msFactory)
             .setAudioAttributes(animeAudioAttributes, /* handleAudioFocus = */ true)
             .build().apply {
-                setMediaItem(mediaItem)
+                if (syncedExternalAudioUrl.startsWith("http", ignoreCase = true) && offlineMediaItem == null) {
+                    val merged = runCatching {
+                        val videoSrc = msFactory.createMediaSource(mediaItem)
+                        val extAudioItem = MediaItem.Builder()
+                            .setUri(Uri.parse(syncedExternalAudioUrl))
+                            .build()
+                        val audioSrc = msFactory.createMediaSource(extAudioItem)
+                        MergingMediaSource(videoSrc, audioSrc)
+                    }.getOrNull()
+                    if (merged != null) {
+                        setMediaSource(merged)
+                    } else {
+                        setMediaItem(mediaItem)
+                    }
+                } else {
+                    setMediaItem(mediaItem)
+                }
                 if (resumePositionMs > 500L) {
                     seekTo(resumePositionMs)
                 }
@@ -1146,15 +1173,24 @@ private fun LumiNativeProVideoPlayer(
                         C.TRACK_TYPE_VIDEO -> {
                             for (i in 0 until group.length) {
                                 val format = group.getTrackFormat(i)
-                                if (format.height > 0) {
-                                    val label = "${format.height}P"
+                                if (format.height > 0 || format.width > 0) {
+                                    val label = PulseHdScraper.normalizeResolutionLabel(format.width, format.height)
+                                    val normRank = when (label) {
+                                        "4K" -> 2160
+                                        "1440P" -> 1440
+                                        "1080P" -> 1080
+                                        "720P" -> 720
+                                        "480P" -> 480
+                                        "360P" -> 360
+                                        else -> format.height
+                                    }
                                     vList.add(
                                         PlayerTrackOption(
                                             label = label,
                                             groupIndex = gIndex,
                                             trackIndex = i,
                                             isSelected = group.isTrackSelected(i),
-                                            height = format.height
+                                            height = normRank
                                         )
                                     )
                                 }
@@ -1196,8 +1232,13 @@ private fun LumiNativeProVideoPlayer(
                         }
                     }
                 }
-                videoQualities = vList.distinctBy { it.height }.sortedByDescending { it.height }
+                videoQualities = vList
+                    .sortedWith(compareByDescending<PlayerTrackOption> { it.isSelected }.thenByDescending { it.height })
+                    .distinctBy { it.label }
+                    .sortedByDescending { it.height }
                 audioTracks = aList
+                    .sortedByDescending { it.isSelected }
+                    .distinctBy { it.label.trim().lowercase(Locale.US) }
                 subtitleTracks = sList
                 isSubtitleDisabled = C.TRACK_TYPE_TEXT in exoPlayer.trackSelectionParameters.disabledTrackTypes
                 if (aList.isNotEmpty()) {
@@ -1261,19 +1302,18 @@ private fun LumiNativeProVideoPlayer(
     }
 
     val activeQualityButtonText = remember(videoQualities, isAutoQualitySelected, selectedVariant, stream.qualityVariants) {
-        if (stream.qualityVariants.isNotEmpty()) {
-            selectedVariant?.label
-                ?: stream.qualityVariants.firstOrNull { it.url == activePlayUrl }?.label
-                ?: stream.qualityVariants.firstOrNull()?.label
-                ?: "Auto"
-        } else if (!isAutoQualitySelected) {
-            videoQualities.firstOrNull { it.isSelected }?.label
-                ?: videoQualities.firstOrNull()?.label
-                ?: "Auto"
-        } else {
-            videoQualities.firstOrNull { it.isSelected }?.label
-                ?: videoQualities.firstOrNull()?.label
-                ?: "Auto"
+        val realTrackLabel = videoQualities.firstOrNull { it.isSelected }?.label
+            ?: videoQualities.firstOrNull()?.label
+        val variantLabel = selectedVariant?.label
+            ?: stream.qualityVariants.firstOrNull { it.url == activePlayUrl }?.label
+            ?: stream.qualityVariants.firstOrNull()?.label
+        when {
+            !realTrackLabel.isNullOrBlank() && (isAutoQualitySelected || variantLabel.equals("AUTO", ignoreCase = true)) ->
+                realTrackLabel
+            !variantLabel.isNullOrBlank() && !variantLabel.equals("AUTO", ignoreCase = true) ->
+                variantLabel
+            !realTrackLabel.isNullOrBlank() -> realTrackLabel
+            else -> "Auto"
         }
     }
 
@@ -4986,10 +5026,16 @@ fun AnimePlayerDeck(
     onOpenDownloadSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val activeAudio = detailState.selectedAudioTrack.ifBlank {
-        detailState.audioTracks.firstOrNull().orEmpty()
+    val uniqueAudioTracks = remember(detailState.audioTracks) {
+        detailState.audioTracks
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) && !it.equals("Audio", ignoreCase = true) }
+            .distinctBy { it.lowercase(Locale.US) }
     }
-    val trackCount = detailState.audioTracks.size
+    val activeAudio = detailState.selectedAudioTrack.ifBlank {
+        uniqueAudioTracks.firstOrNull().orEmpty()
+    }
+    val trackCount = uniqueAudioTracks.size
     val rawServerLabel = detailState.activeStream?.label
         ?: if (detailState.isResolvingStream || detailState.isLoadingSeasons) "Loading..." else "Auto Server"
     val activeServerLabel = rawServerLabel

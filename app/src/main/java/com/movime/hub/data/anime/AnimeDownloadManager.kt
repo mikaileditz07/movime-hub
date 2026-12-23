@@ -444,6 +444,141 @@ class AnimeDownloadController private constructor(private val appContext: Contex
     }
 
     /**
+     * Probes real available qualities and exact byte sizes for a given stream list
+     * without inventing fake/duplicate sizes for unavailable tiers.
+     */
+    suspend fun probeRealQualitiesForStream(
+        streams: List<AnimeStream>,
+        preferredAudio: String,
+        isMovie: Boolean,
+        knownDurationMs: Long = 0L
+    ): List<Triple<AnimeDownloadQuality, Long, Boolean>> = withContext(Dispatchers.IO) {
+        val playable = streams.filter {
+            (it.kind == AnimeStreamKind.HLS || it.kind == AnimeStreamKind.VIDEO) &&
+                it.url.startsWith("http", ignoreCase = true)
+        }
+        if (playable.isEmpty()) return@withContext emptyList()
+
+        val durationSec = if (knownDurationMs >= 60_000L) {
+            knownDurationMs / 1000.0
+        } else if (isMovie) {
+            110.0 * 60.0
+        } else {
+            24.0 * 60.0
+        }
+
+        val pref = preferredAudio.trim().lowercase(Locale.US)
+        val resultMap = LinkedHashMap<AnimeDownloadQuality, Pair<Long, Boolean>>()
+
+        // 1. Check explicit multi-quality MP4/MKV/HLS variants from the stream (e.g. MovieBox / 4KHDHub / PulseHD)
+        val targetStream = playable.firstOrNull { st ->
+            pref.isNotBlank() && st.langs.any { it.lowercase(Locale.US).contains(pref) }
+        } ?: playable.first()
+
+        val matchingVariants = if (targetStream.qualityVariants.isNotEmpty()) {
+            val langFiltered = if (pref.isNotBlank()) {
+                targetStream.qualityVariants.filter {
+                    it.language.lowercase(Locale.US).contains(pref) ||
+                        pref.contains(it.language.lowercase(Locale.US))
+                }
+            } else emptyList()
+            langFiltered.ifEmpty { targetStream.qualityVariants }
+        } else emptyList()
+
+        if (matchingVariants.isNotEmpty() && matchingVariants.none { it.isHls }) {
+            for (v in matchingVariants) {
+                val q = AnimeDownloadQuality.fromLabel(v.label)
+                if (resultMap.containsKey(q)) continue
+                val headers = buildStreamHeaders(targetStream) + v.headers
+                val len = runCatching {
+                    val rb = okhttp3.Request.Builder().url(v.url).head()
+                    headers.forEach { (k, hv) -> if (hv.isNotBlank()) rb.header(k, hv) }
+                    AnimeStreamResolver.ipv4StreamHttpClient.newCall(rb.build()).execute().use { resp ->
+                        resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    }
+                }.getOrDefault(-1L)
+                if (len > 0L) {
+                    resultMap[q] = len to true
+                } else {
+                    resultMap[q] = 0L to false
+                }
+            }
+            if (resultMap.isNotEmpty()) {
+                return@withContext resultMap.entries
+                    .sortedByDescending { it.key.maxHeight }
+                    .map { Triple(it.key, it.value.first, it.value.second) }
+            }
+        }
+
+        // 2. Check HLS master playlist for REAL available resolutions and bandwidths
+        val lowerUrl = targetStream.url.lowercase(Locale.US)
+        val isDash = com.movime.hub.data.moviebox.MovieBoxAdapt.isDashUrl(targetStream.url)
+        val isHls = !isDash && (
+            targetStream.kind == AnimeStreamKind.HLS ||
+                lowerUrl.contains(".m3u8") ||
+                lowerUrl.contains("m3u8") ||
+                lowerUrl.contains("master.txt") ||
+                lowerUrl.contains("/hls/") ||
+                lowerUrl.contains("/manifest")
+            )
+        val headers = buildStreamHeaders(targetStream)
+
+        if (isHls) {
+            val manifest = runCatching {
+                val rb = okhttp3.Request.Builder().url(targetStream.url).get()
+                headers.forEach { (k, hv) -> if (hv.isNotBlank()) rb.header(k, hv) }
+                AnimeStreamResolver.ipv4StreamHttpClient.newCall(rb.build()).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+                }
+            }.getOrDefault("")
+
+            if (manifest.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                val hasSeparateAudio = manifest.contains("#EXT-X-MEDIA:TYPE=AUDIO", ignoreCase = true)
+                val audioBps = if (hasSeparateAudio) 128_000.0 else 0.0
+                val avgBwRegex = Regex("""AVERAGE-BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
+                val bwRegex = Regex("""(?:^|,)BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
+                val resRegex = Regex("""RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE)
+
+                manifest.lineSequence().forEach { rawLine ->
+                    val line = rawLine.trim()
+                    if (line.startsWith("#EXT-X-STREAM-INF:", ignoreCase = true)) {
+                        val bw = avgBwRegex.find(line)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                            ?: bwRegex.find(line)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                            ?: return@forEach
+                        val rm = resRegex.find(line)
+                        val w = rm?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                        val h = rm?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+                        val normLbl = PulseHdScraper.normalizeResolutionLabel(w, h)
+                        val q = AnimeDownloadQuality.fromLabel(normLbl)
+                        val estBytes = (((bw.toDouble() + audioBps) * durationSec) / 8.0).toLong()
+                            .coerceAtLeast(1L * 1024L * 1024L)
+                        val existing = resultMap[q]?.first ?: 0L
+                        if (estBytes > existing) {
+                            resultMap[q] = estBytes to true
+                        }
+                    }
+                }
+                if (resultMap.isNotEmpty()) {
+                    return@withContext resultMap.entries
+                        .sortedByDescending { it.key.maxHeight }
+                        .map { Triple(it.key, it.value.first, it.value.second) }
+                }
+            }
+        }
+
+        // 3. Fallback: single progressive file HEAD request for exact Content-Length
+        val headLen = runCatching {
+            val rb = okhttp3.Request.Builder().url(targetStream.url).head()
+            headers.forEach { (k, hv) -> if (hv.isNotBlank()) rb.header(k, hv) }
+            AnimeStreamResolver.ipv4StreamHttpClient.newCall(rb.build()).execute().use { resp ->
+                resp.header("Content-Length")?.toLongOrNull() ?: -1L
+            }
+        }.getOrDefault(-1L)
+        val singleQ = AnimeDownloadQuality.fromLabel(targetStream.qualityLabel.ifBlank { "720P" })
+        listOf(Triple(singleQ, headLen.coerceAtLeast(0L), headLen > 0L))
+    }
+
+    /**
      * Resolves and enqueues one or more selected episodes for background offline download.
      */
     fun enqueueEpisodes(

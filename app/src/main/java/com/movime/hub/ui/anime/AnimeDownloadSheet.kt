@@ -33,8 +33,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -45,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,11 +68,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.movime.hub.R
 import com.movime.hub.data.anime.AnimeDownloadController
-import com.movime.hub.data.settings.AppSettingsRepository
+import com.movime.hub.data.anime.AnimeHubRepository
 import com.movime.hub.model.AnimeDetailUiState
 import com.movime.hub.model.AnimeDownloadQuality
 import com.movime.hub.model.AnimeDownloadStatus
 import com.movime.hub.model.AnimeEpisode
+import com.movime.hub.model.AnimeStream
 import com.movime.hub.model.buildAnimeDownloadId
 import com.movime.hub.model.formatBytesHuman
 import com.movime.hub.ui.theme.GlassChipFill
@@ -82,8 +83,11 @@ import com.movime.hub.ui.theme.liquidGlassTouchFeedback
 import java.util.Locale
 
 /**
- * MovieBox-style Multi-Episode Download Bottom Sheet strictly styled in Movime Hub's
- * Black & White Liquid Glassmorphism theme (pitch black, frosted dark glass, crisp white CTA).
+ * Clean Download Bottom Sheet:
+ * - Shows ONLY Audio/Dub & Season selectors inside the sheet.
+ * - Lists every episode as `S01 E01` (+ episode title if available), or `Full Movie` for movies.
+ * - Each episode/movie row has its own Download button.
+ * - Tapping Download probes the REAL available qualities & exact MB/GB size for THAT item.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,73 +105,55 @@ fun AnimeDownloadBottomSheet(
     val animeId = entry.item.stableId
     val isMovie = detailState.isMovie
 
+    // Strictly deduplicated real audio tracks from the active server first (never merging 28 fake tracks!)
     val availableAudioOptions = remember(
         detailState.audioTracks,
-        detailState.streams,
+        detailState.activeStream,
         entry.item.availableLanguages
     ) {
-        buildList {
-            detailState.audioTracks.forEach { if (it.isNotBlank() && it !in this) add(it) }
-            detailState.streams.flatMap { it.langs }.forEach { if (it.isNotBlank() && it !in this) add(it) }
-            entry.item.availableLanguages.forEach { if (it.isNotBlank() && it !in this) add(it) }
-            if (isEmpty()) {
-                add("Hindi")
-                add("English")
-                add("Japanese")
-            }
+        val cleanList = mutableListOf<String>()
+        val seenLower = HashSet<String>()
+        fun addIfReal(raw: String) {
+            val t = raw.trim()
+            val l = t.lowercase(Locale.US)
+            if (t.isBlank() || l == "unknown" || l == "audio" || l == "und" || l == "undetermined") return
+            if (seenLower.add(l)) cleanList.add(t)
         }
+        detailState.audioTracks.forEach { addIfReal(it) }
+        if (cleanList.isEmpty()) {
+            detailState.activeStream?.langs?.forEach { addIfReal(it) }
+        }
+        if (cleanList.isEmpty()) {
+            entry.item.availableLanguages.forEach { addIfReal(it) }
+        }
+        if (cleanList.isEmpty()) {
+            addIfReal("Default")
+        }
+        cleanList
     }
 
-    var selectedAudio by remember(animeId) {
-        mutableStateOf(
-            detailState.selectedAudioTrack.ifBlank {
-                detailState.userPreferredAudioLanguage.ifBlank {
-                    availableAudioOptions.firstOrNull() ?: "Hindi"
-                }
-            }
-        )
+    var selectedAudio by remember(animeId, availableAudioOptions) {
+        val preferred = detailState.selectedAudioTrack.ifBlank {
+            detailState.userPreferredAudioLanguage
+        }
+        val matched = availableAudioOptions.firstOrNull { it.equals(preferred, ignoreCase = true) }
+            ?: availableAudioOptions.firstOrNull()
+            ?: "Default"
+        mutableStateOf(matched)
     }
+
     var selectedSeasonNum by remember(animeId) {
         mutableIntStateOf(detailState.browsingSeasonNum.coerceAtLeast(1))
-    }
-    val settingsState by remember(context) { AppSettingsRepository.getInstance(context).settings }.collectAsStateWithLifecycle()
-    var selectedQuality by remember(animeId) {
-        mutableStateOf(AnimeDownloadQuality.fromLabel(settingsState.defaultQuality))
-    }
-    var selectedEpNumbers by remember(animeId, selectedSeasonNum) {
-        mutableStateOf(setOf<Int>())
     }
     var showAudioMenu by remember { mutableStateOf(false) }
     var showSeasonMenu by remember { mutableStateOf(false) }
 
-    // Pre-download MB/GB size preview: instant fallback on open, refined by real HLS/MP4 check
-    var qualitySizeBytes by remember(animeId, isMovie, detailState.currentPlaybackDurationMs) {
-        mutableStateOf(
-            downloadController.getInstantEstimatedBytesPerQuality(
-                isMovie = isMovie,
-                knownDurationMs = detailState.currentPlaybackDurationMs
-            )
-        )
-    }
-    var isRealMeasuredSize by remember(animeId) { mutableStateOf(false) }
-
-    LaunchedEffect(animeId, detailState.streams, detailState.currentPlaybackDurationMs) {
-        val (refinedSizes, measured) = downloadController.fetchRealQualityByteSizes(
-            streams = detailState.streams,
-            isMovie = isMovie,
-            knownDurationMs = detailState.currentPlaybackDurationMs
-        )
-        qualitySizeBytes = refinedSizes
-        isRealMeasuredSize = measured
-    }
-
-    val sizePrefix = if (isRealMeasuredSize) "" else "~"
-    val perEpisodeBytes = qualitySizeBytes[selectedQuality] ?: 0L
-    val perEpisodeSizeLabel = if (perEpisodeBytes > 0L) {
-        "$sizePrefix${formatBytesHuman(perEpisodeBytes)}"
-    } else {
-        ""
-    }
+    // Quality picker modal state for a specific tapped episode / movie
+    var qualityPickerTargetEp by remember { mutableStateOf<AnimeEpisode?>(null) }
+    var isProbingQualities by remember { mutableStateOf(false) }
+    var probedOptions by remember { mutableStateOf<List<Triple<AnimeDownloadQuality, Long, Boolean>>>(emptyList()) }
+    var probedStreams by remember { mutableStateOf<List<AnimeStream>>(emptyList()) }
+    var pendingDownloadPair by remember { mutableStateOf<Pair<AnimeEpisode, AnimeDownloadQuality>?>(null) }
 
     val seasonEpisodes = remember(detailState.seasonsMap, selectedSeasonNum, isMovie) {
         if (isMovie) {
@@ -181,73 +167,20 @@ fun AnimeDownloadBottomSheet(
         }
     }
 
-    var perEpisodeSizes by remember(animeId, selectedSeasonNum) {
-        mutableStateOf<Map<Int, Map<AnimeDownloadQuality, Long>>>(emptyMap())
-    }
-    LaunchedEffect(animeId, selectedSeasonNum, seasonEpisodes) {
-        if (seasonEpisodes.isEmpty()) return@LaunchedEffect
-        val preResolved = if (
-            selectedSeasonNum == detailState.playingSeasonNum &&
-            detailState.playingEpIndex in detailState.playingEpisodes.indices &&
-            detailState.streams.isNotEmpty()
-        ) {
-            mapOf(detailState.playingEpisodes[detailState.playingEpIndex].epNum to detailState.streams)
-        } else emptyMap()
-        val probed = downloadController.fetchPerEpisodeSizes(
-            episodes = seasonEpisodes,
-            cleanTitle = detailState.cleanTitle.ifBlank { entry.cleanTitleText },
-            seasonNumber = selectedSeasonNum,
-            isMovie = isMovie,
-            preResolvedByEpNum = preResolved,
-            knownDurationMs = detailState.currentPlaybackDurationMs
-        )
-        if (probed.isNotEmpty()) {
-            perEpisodeSizes = probed
-        }
-    }
-
-    val totalSelectedBytes = selectedEpNumbers.sumOf { epNum ->
-        perEpisodeSizes[epNum]?.get(selectedQuality) ?: perEpisodeBytes
-    }
-
-    // Pre-select the movie by default if not already downloaded
-    LaunchedEffect(isMovie, seasonEpisodes) {
-        if (isMovie && seasonEpisodes.isNotEmpty()) {
-            val movieId = buildAnimeDownloadId(animeId, 1, 1, isMovie = true)
-            val existing = allDownloadRecords.firstOrNull { it.downloadId == movieId }
-            if (existing == null || existing.status == AnimeDownloadStatus.FAILED) {
-                selectedEpNumbers = setOf(seasonEpisodes.first().epNum)
-            }
-        }
-    }
-
     val recordByDownloadId = remember(allDownloadRecords) {
         allDownloadRecords.associateBy { it.downloadId }
     }
 
-    val selectableEpNums = remember(seasonEpisodes, recordByDownloadId, animeId, selectedSeasonNum, isMovie) {
-        seasonEpisodes.mapNotNull { ep ->
-            val dlId = buildAnimeDownloadId(animeId, selectedSeasonNum, ep.epNum, isMovie)
-            val rec = recordByDownloadId[dlId]
-            val alreadyInProgressOrDone = rec != null && rec.status != AnimeDownloadStatus.FAILED
-            if (alreadyInProgressOrDone) null else ep.epNum
-        }
-    }
-
-    val allSelectableChecked = selectableEpNums.isNotEmpty() &&
-        selectableEpNums.all { it in selectedEpNumbers }
-
-    fun startSelectedDownloads() {
-        val chosenEps = seasonEpisodes.filter { it.epNum in selectedEpNumbers }
-        if (chosenEps.isEmpty()) return
-
-        val preResolved = if (
+    fun executeDownload(ep: AnimeEpisode, quality: AnimeDownloadQuality) {
+        val preResolved = if (probedStreams.isNotEmpty()) {
+            mapOf(ep.epNum to probedStreams)
+        } else if (
             selectedSeasonNum == detailState.playingSeasonNum &&
             detailState.playingEpIndex in detailState.playingEpisodes.indices &&
+            detailState.playingEpisodes[detailState.playingEpIndex].epNum == ep.epNum &&
             detailState.streams.isNotEmpty()
         ) {
-            val playingEp = detailState.playingEpisodes[detailState.playingEpIndex]
-            mapOf(playingEp.epNum to detailState.streams)
+            mapOf(ep.epNum to detailState.streams)
         } else {
             emptyMap()
         }
@@ -258,26 +191,79 @@ fun AnimeDownloadBottomSheet(
             cleanTitle = detailState.cleanTitle,
             isMovie = isMovie,
             seasonNumber = selectedSeasonNum,
-            episodes = chosenEps,
-            quality = selectedQuality,
+            episodes = listOf(ep),
+            quality = quality,
             preferredAudio = selectedAudio,
             preResolvedStreamsByEpNum = preResolved
         )
 
-        val msg = if (isMovie) {
-            "Downloading ${detailState.cleanTitle} (${selectedQuality.label})…"
+        val label = if (isMovie) {
+            "Downloading ${detailState.cleanTitle} (${quality.label})…"
         } else {
-            "Queued ${chosenEps.size} episode(s) in background (${selectedQuality.label})"
+            "Downloading S${String.format(Locale.US, "%02d", selectedSeasonNum)} E${String.format(Locale.US, "%02d", ep.epNum)} (${quality.label})…"
         }
-        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
+        qualityPickerTargetEp = null
         onDismiss()
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        // Always start download regardless of notification grant
-        startSelectedDownloads()
+        pendingDownloadPair?.let { (ep, q) ->
+            pendingDownloadPair = null
+            executeDownload(ep, q)
+        }
+    }
+
+    fun startDownloadWithPermission(ep: AnimeEpisode, quality: AnimeDownloadQuality) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownloadPair = ep to quality
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            executeDownload(ep, quality)
+        }
+    }
+
+    // Probe REAL available qualities & exact MB/GB size when user taps Download on an episode/movie
+    LaunchedEffect(qualityPickerTargetEp, selectedAudio) {
+        val targetEp = qualityPickerTargetEp ?: return@LaunchedEffect
+        isProbingQualities = true
+        probedOptions = emptyList()
+        probedStreams = emptyList()
+
+        val epStreams = if (
+            selectedSeasonNum == detailState.playingSeasonNum &&
+            detailState.playingEpIndex in detailState.playingEpisodes.indices &&
+            detailState.playingEpisodes[detailState.playingEpIndex].epNum == targetEp.epNum &&
+            detailState.streams.isNotEmpty()
+        ) {
+            detailState.streams
+        } else {
+            runCatching {
+                AnimeHubRepository().resolveEpisodeStreams(
+                    episode = targetEp,
+                    activeRawPostTitle = detailState.rawPostTitle.ifBlank { entry.item.rawTitle },
+                    cleanTitle = detailState.cleanTitle.ifBlank { entry.cleanTitleText },
+                    seasonNumber = selectedSeasonNum,
+                    isMovie = isMovie
+                ).streams
+            }.getOrDefault(emptyList())
+        }
+
+        probedStreams = epStreams
+        probedOptions = downloadController.probeRealQualitiesForStream(
+            streams = epStreams,
+            preferredAudio = selectedAudio,
+            isMovie = isMovie,
+            knownDurationMs = detailState.currentPlaybackDurationMs
+        )
+        isProbingQualities = false
     }
 
     ModalBottomSheet(
@@ -296,7 +282,7 @@ fun AnimeDownloadBottomSheet(
                     shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
                 )
                 .navigationBarsPadding()
-                .padding(top = 14.dp, bottom = 14.dp)
+                .padding(top = 14.dp, bottom = 18.dp)
                 .testTag("anime_download_bottom_sheet")
         ) {
             // Sheet Header
@@ -338,7 +324,7 @@ fun AnimeDownloadBottomSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Audio / Dub + Season Selector Dropdowns
+            // Audio / Dub + Season Selector Dropdowns ONLY
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -359,7 +345,7 @@ fun AnimeDownloadBottomSheet(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = selectedAudio.ifBlank { "Multi" },
+                            text = selectedAudio.ifBlank { "Default" },
                             color = AnimeTextPrimary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
@@ -465,91 +451,8 @@ fun AnimeDownloadBottomSheet(
                                     onClick = {
                                         showSeasonMenu = false
                                         selectedSeasonNum = sNum
-                                        selectedEpNumbers = emptySet()
                                         onSelectSeasonForDownload(sNum)
                                     }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Quality Chips Row: 360p, 480p, 720p, 1080p (strict monochrome liquid glass)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val allVariants = remember(detailState.streams) {
-                    detailState.streams.flatMap { it.qualityVariants }
-                }
-                val hasHlsAdaptive = remember(detailState.streams) {
-                    detailState.streams.any { it.kind == com.movime.hub.model.AnimeStreamKind.HLS }
-                }
-                val displayedQualities = remember(allVariants, hasHlsAdaptive) {
-                    if (allVariants.isNotEmpty() && !hasHlsAdaptive) {
-                        val maxAvailableH = allVariants.maxOf { v ->
-                            val l = v.label.lowercase(Locale.US)
-                            when {
-                                l.contains("2160") || l.contains("4k") || l.contains("1080") -> 1080
-                                l.contains("720") -> 720
-                                l.contains("480") -> 480
-                                l.contains("360") -> 360
-                                else -> 720
-                            }
-                        }
-                        AnimeDownloadQuality.entries.filter { it.maxHeight <= maxAvailableH }
-                            .ifEmpty { AnimeDownloadQuality.entries }
-                    } else {
-                        AnimeDownloadQuality.entries
-                    }
-                }
-                if (selectedQuality !in displayedQualities && displayedQualities.isNotEmpty()) {
-                    selectedQuality = displayedQualities.last()
-                }
-                displayedQualities.forEach { quality ->
-                    val isSelected = selectedQuality == quality
-                    val chipBytes = qualitySizeBytes[quality] ?: 0L
-                    val chipSizeText = if (chipBytes > 0L) "$sizePrefix${formatBytesHuman(chipBytes)}" else ""
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) Color.White else GlassChipFill,
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (isSelected) Color.White else AnimeBorderSubtle
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .liquidGlassTouchFeedback()
-                            .clickable { selectedQuality = quality }
-                            .testTag("anime_dl_quality_${quality.label}")
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 7.dp, horizontal = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = quality.label.uppercase(Locale.US),
-                                color = if (isSelected) Color.Black else AnimeTextPrimary,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                            if (chipSizeText.isNotBlank()) {
-                                Text(
-                                    text = chipSizeText,
-                                    color = if (isSelected) Color(0xCC000000) else AnimeTextSecondary,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -560,7 +463,7 @@ fun AnimeDownloadBottomSheet(
             Spacer(modifier = Modifier.height(14.dp))
             HorizontalDivider(color = AnimeBorderSubtle)
 
-            // Multi-select Episode List
+            // Episode / Movie List with per-item Download button
             if (detailState.isLoadingBrowsingSeason && seasonEpisodes.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -591,7 +494,7 @@ fun AnimeDownloadBottomSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 330.dp),
+                        .heightIn(min = 100.dp, max = 380.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -605,7 +508,6 @@ fun AnimeDownloadBottomSheet(
                         val isInQueue = existing != null &&
                             existing.status != AnimeDownloadStatus.COMPLETED &&
                             existing.status != AnimeDownloadStatus.FAILED
-                        val isChecked = ep.epNum in selectedEpNumbers
 
                         val codeLabel = if (isMovie) {
                             "Full Movie"
@@ -617,77 +519,20 @@ fun AnimeDownloadBottomSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (isChecked) Color(0x26FFFFFF) else Color(0x80121216)
-                                )
+                                .background(Color(0x80121216))
                                 .border(
                                     width = 0.75.dp,
-                                    color = if (isChecked) Color.White.copy(alpha = 0.65f) else AnimeBorderSubtle,
+                                    color = AnimeBorderSubtle,
                                     shape = RoundedCornerShape(12.dp)
                                 )
                                 .clickable(enabled = !isCompleted && !isInQueue) {
-                                    selectedEpNumbers = if (isChecked) {
-                                        selectedEpNumbers - ep.epNum
-                                    } else {
-                                        selectedEpNumbers + ep.epNum
-                                    }
+                                    qualityPickerTargetEp = ep
                                 }
                                 .padding(horizontal = 14.dp, vertical = 12.dp)
                                 .testTag("anime_dl_ep_row_${ep.epNum}"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            // Monochrome circular checkbox or downloaded icon
-                            when {
-                                isCompleted -> {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0x29FFFFFF)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.DownloadDone,
-                                            contentDescription = "Downloaded",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                }
-                                isInQueue -> {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                isChecked -> {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = "Selected",
-                                            tint = Color.Black,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                }
-                                else -> {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .clip(CircleShape)
-                                            .border(1.5.dp, AnimeTextSecondary, CircleShape)
-                                    )
-                                }
-                            }
-
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = codeLabel,
@@ -705,17 +550,16 @@ fun AnimeDownloadBottomSheet(
                                     }
                                     isInQueue -> {
                                         val pct = existing?.percentDownloaded?.toInt() ?: 0
-                                        if (existing?.status == AnimeDownloadStatus.DOWNLOADING) {
-                                            "Downloading $pct%…"
-                                        } else if (existing?.status == AnimeDownloadStatus.PAUSED) {
-                                            "Paused • $pct%"
-                                        } else {
-                                            "Queued for download…"
+                                        when (existing?.status) {
+                                            AnimeDownloadStatus.DOWNLOADING -> "Downloading $pct%…"
+                                            AnimeDownloadStatus.PAUSED -> "Paused • $pct%"
+                                            else -> "Queued for download…"
                                         }
                                     }
-                                    ep.title.isNotBlank() && !ep.title.equals("Episode ${ep.epNum}", ignoreCase = true) ->
-                                        ep.title
-                                    else -> "${selectedQuality.label} • ${selectedAudio.ifBlank { "Multi" }}"
+                                    ep.title.isNotBlank() &&
+                                        !ep.title.equals("Episode ${ep.epNum}", ignoreCase = true) &&
+                                        !ep.title.equals("Full Movie", ignoreCase = true) -> ep.title
+                                    else -> selectedAudio.ifBlank { "Default" }
                                 }
                                 Text(
                                     text = subtitle,
@@ -725,134 +569,186 @@ fun AnimeDownloadBottomSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            val epMeasuredBytes = perEpisodeSizes[ep.epNum]?.get(selectedQuality)
-                            val rowSizeText = if (epMeasuredBytes != null && epMeasuredBytes > 0L) {
-                                formatBytesHuman(epMeasuredBytes)
-                            } else {
-                                perEpisodeSizeLabel
-                            }
-                            if (!isCompleted && !isInQueue && rowSizeText.isNotBlank()) {
-                                Text(
-                                    text = rowSizeText,
-                                    color = if (isChecked) Color.White else AnimeTextSecondary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (isChecked) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1
-                                )
+
+                            when {
+                                isCompleted -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x29FFFFFF)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DownloadDone,
+                                            contentDescription = "Downloaded",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                isInQueue -> {
+                                    Box(
+                                        modifier = Modifier.size(36.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.White,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .liquidGlassTouchFeedback()
+                                            .clickable { qualityPickerTargetEp = ep }
+                                            .testTag("anime_dl_ep_btn_${ep.epNum}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Download,
+                                                contentDescription = "Download",
+                                                tint = Color.Black,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Download",
+                                                color = Color.Black,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
 
-            HorizontalDivider(color = AnimeBorderSubtle)
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Bottom Action Bar: Select All toggle + Crisp White Primary Download CTA
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (!isMovie) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = selectableEpNums.isNotEmpty()) {
-                                selectedEpNumbers = if (allSelectableChecked) {
-                                    emptySet()
-                                } else {
-                                    selectableEpNums.toSet()
-                                }
-                            }
-                            .padding(horizontal = 6.dp, vertical = 10.dp)
-                            .testTag("anime_dl_select_all_btn"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(if (allSelectableChecked) Color.White else Color.Transparent)
-                                .border(
-                                    1.5.dp,
-                                    if (allSelectableChecked) Color.White else AnimeTextSecondary,
-                                    CircleShape
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (allSelectableChecked) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = "All selected",
-                                    tint = Color.Black,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = stringResource(R.string.anime_download_select_all),
-                            color = AnimeTextPrimary,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                val selectedCount = selectedEpNumbers.size
-                Button(
-                    onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.POST_NOTIFICATIONS
-                            ) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            startSelectedDownloads()
-                        }
-                    },
-                    enabled = selectedCount > 0,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = Color.Black,
-                        disabledContainerColor = Color(0x33FFFFFF),
-                        disabledContentColor = AnimeTextMuted
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("anime_dl_start_cta_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Download,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
+    // Per-Episode / Movie REAL Quality & Exact MB/GB Picker Dialog
+    val targetEp = qualityPickerTargetEp
+    if (targetEp != null) {
+        val headerTitle = if (isMovie) {
+            detailState.cleanTitle.ifBlank { "Full Movie" }
+        } else {
+            val code = String.format(Locale.US, "S%02d E%02d", selectedSeasonNum, targetEp.epNum)
+            if (targetEp.title.isNotBlank() && !targetEp.title.equals("Episode ${targetEp.epNum}", ignoreCase = true)) {
+                "$code • ${targetEp.title}"
+            } else {
+                code
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { qualityPickerTargetEp = null },
+            containerColor = Color(0xFF121218),
+            title = {
+                Column {
                     Text(
-                        text = if (selectedCount > 0) {
-                            val totalLabel = if (totalSelectedBytes > 0L) {
-                                " • $sizePrefix${formatBytesHuman(totalSelectedBytes)}"
-                            } else {
-                                ""
-                            }
-                            "${stringResource(R.string.anime_download_action)} ($selectedCount)$totalLabel"
-                        } else {
-                            stringResource(R.string.anime_download_action)
-                        },
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        text = "Select Quality",
+                        color = AnimeTextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "$headerTitle • $selectedAudio",
+                        color = AnimeTextSecondary,
+                        fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            },
+            text = {
+                when {
+                    isProbingQualities -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 18.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = "Checking real qualities & size…",
+                                color = AnimeTextSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                    probedOptions.isEmpty() -> {
+                        Text(
+                            text = "No downloadable stream found for this item right now.",
+                            color = AnimeTextSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
+                    else -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            probedOptions.forEach { (quality, bytes, isExact) ->
+                                val sizeLabel = when {
+                                    bytes > 0L && isExact -> formatBytesHuman(bytes)
+                                    bytes > 0L -> "~${formatBytesHuman(bytes)}"
+                                    else -> "Size unavailable"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = GlassChipFill,
+                                    border = BorderStroke(1.dp, AnimeBorderSubtle),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { startDownloadWithPermission(targetEp, quality) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = quality.label.uppercase(Locale.US),
+                                            color = AnimeTextPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = sizeLabel,
+                                            color = Color.White,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { qualityPickerTargetEp = null }) {
+                    Text(text = "Cancel", color = AnimeTextSecondary)
+                }
             }
-        }
+        )
     }
 }
