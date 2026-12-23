@@ -565,7 +565,9 @@ fun AnimePlayerStage(
                 referer = explicitRef,
                 isHls = activeStream.kind == AnimeStreamKind.HLS,
                 embeddedAudioLanguages = activeStream.langs,
-                qualityVariants = activeStream.qualityVariants
+                qualityVariants = activeStream.qualityVariants,
+                audioTrackUrl = activeStream.audioTrackUrl,
+                audioTrackMap = activeStream.audioTrackMap
             )
         } else {
             null
