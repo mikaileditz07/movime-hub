@@ -358,12 +358,7 @@ class MovieBoxProvider(
             val langName = langOverride?.trim()
                 ?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
                 ?: "Original Audio"
-            val isDash = MovieBoxAdapt.isDashUrl(url)
-            val qualLabel = when {
-                isDash && (rel.quality.isNullOrBlank() || rel.resolutionNum() <= 480L) -> "AUTO"
-                !rel.quality.isNullOrBlank() -> rel.quality.uppercase()
-                else -> "AUTO"
-            }
+            val qualLabel = rel.quality?.takeIf { it.isNotBlank() }?.uppercase() ?: "AUTO"
 
             Triple(
                 AnimeStreamQualityVariant(
