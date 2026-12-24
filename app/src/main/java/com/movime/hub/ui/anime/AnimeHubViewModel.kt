@@ -1019,16 +1019,26 @@ class AnimeHubViewModel(
         latestPlaybackDurationMs = 0L
 
         streamJob = viewModelScope.launch {
-            val resolution = repository.resolveEpisodeStreams(
-                episode = episode,
-                activeRawPostTitle = state.rawPostTitle,
-                cleanTitle = state.cleanTitle,
-                seasonNumber = seasonNum,
-                isMovie = state.isMovie,
-                altTitles = state.entry?.allSearchTitles.orEmpty(),
-                anilistId = state.entry?.meta?.anilistId ?: 0,
-                malId = state.entry?.meta?.malId ?: 0
-            )
+            val resolution = try {
+                repository.resolveEpisodeStreams(
+                    episode = episode,
+                    activeRawPostTitle = state.rawPostTitle,
+                    cleanTitle = state.cleanTitle,
+                    seasonNumber = seasonNum,
+                    isMovie = state.isMovie,
+                    altTitles = state.entry?.allSearchTitles.orEmpty(),
+                    anilistId = state.entry?.meta?.anilistId ?: 0,
+                    malId = state.entry?.meta?.malId ?: 0
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                com.movime.hub.data.anime.AnimeEpisodeStreamResolution(
+                    streams = emptyList(),
+                    fallbackExternalLinks = emptyList(),
+                    detectedAudioTracks = emptyList()
+                )
+            }
 
             val finalStreams = if (offlineRecord != null) {
                 listOf(buildOfflineAnimeStream(offlineRecord)) + resolution.streams
