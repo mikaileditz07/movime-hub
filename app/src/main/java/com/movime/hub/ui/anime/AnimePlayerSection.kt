@@ -579,12 +579,22 @@ fun AnimePlayerStage(
             .fillMaxSize()
             .clip(RoundedCornerShape(0.dp))
             .background(Color.Black)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
     } else {
         modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(0.dp))
             .background(Color.Black)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
     }
 
     Box(
