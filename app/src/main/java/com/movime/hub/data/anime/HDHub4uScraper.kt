@@ -26,7 +26,7 @@ class HDHub4uScraper(
 ) {
     companion object {
         const val SOURCE_NAME = "HDHub4u"
-        const val FALLBACK_BASE_URL = "https://new18.hdhub4u.cl"
+        const val FALLBACK_BASE_URL = "https://new19.hdhub4u.cl"
         private const val FALLBACK_PINGORA_SEARCH_URL =
             "https://search.pingora.fyi/collections/post/documents/search"
         private const val HDHUB_EP_PREFIX = "hdhubep://"
@@ -186,7 +186,10 @@ class HDHub4uScraper(
             if (l.contains("catimages.") || l.contains("snvhost.") || l.contains("hdhub4u.ec") ||
                 l.contains("hdhub4u.eat") || l.contains("hdhub4u.hot") || l.contains("hdhub4u.ms")
             ) return false
-            if (l.trimEnd('/').endsWith("hdplay4u.tv") || l.trimEnd('/').endsWith("hubdrive.blog")) return false
+            if (l.trimEnd('/').endsWith("hdplay4u.tv") ||
+                l.trimEnd('/').endsWith("hdplay4u.net") ||
+                l.trimEnd('/').endsWith("hubdrive.blog")
+            ) return false
             return l.contains("hdplay4u") ||
                 l.contains("playdrive") ||
                 l.contains("hubcloud") ||
@@ -802,11 +805,29 @@ class HDHub4uScraper(
             isHDHubEpisodeUrl(url)
     }
 
+    private fun normalizeHdhubUrl(rawUrl: String, liveBase: String = activeBaseUrl): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        val cleanBase = liveBase.trim().trimEnd('/')
+        val resolved = when {
+            trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
+            trimmed.startsWith("/") -> "$cleanBase$trimmed"
+            else -> "$cleanBase/$trimmed"
+        }
+        val origin = Regex("""^(https?://[^/?#]+)""", RegexOption.IGNORE_CASE).find(cleanBase)?.groupValues?.getOrNull(1).orEmpty()
+        return if (origin.isNotBlank() && Regex("""^https?://[^/]*hdhub4u\.[^/]+""", RegexOption.IGNORE_CASE).containsMatchIn(resolved)) {
+            resolved.replace(Regex("""^https?://[^/]+""", RegexOption.IGNORE_CASE), origin)
+        } else {
+            resolved
+        }
+    }
+
     private fun fetchDocument(url: String): Document? {
         if (!isSafeHttpUrl(url)) return null
-        val (finalUrl, html) = AnimeStreamResolver.fetchHtmlIpv4(url, "$activeBaseUrl/")
+        val target = normalizeHdhubUrl(url)
+        val (finalUrl, html) = AnimeStreamResolver.fetchHtmlIpv4(target, "$activeBaseUrl/")
         if (html.isBlank()) return null
-        return runCatching { Jsoup.parse(html, finalUrl.ifBlank { url }) }.getOrNull()
+        return runCatching { Jsoup.parse(html, finalUrl.ifBlank { target }) }.getOrNull()
     }
 
     private fun resolveImage(el: Element?): String {
@@ -846,9 +867,19 @@ class HDHub4uScraper(
     }
 
     private fun searchViaPingora(query: String): List<AnimeSaltItem> {
-        val encoded = URLEncoder.encode(query, "UTF-8")
         val baseOrigin = activeBaseUrl.trimEnd('/')
-        val proxyUrl = discoverPingoraProxyUrl(baseOrigin)
+        val firstTry = queryPingoraOnce(query, cachedPingoraSearchUrl, baseOrigin)
+        if (firstTry.isNotEmpty()) return firstTry
+        val refreshed = discoverPingoraProxyUrl(baseOrigin)
+        return if (refreshed != cachedPingoraSearchUrl) {
+            queryPingoraOnce(query, refreshed, baseOrigin)
+        } else {
+            emptyList()
+        }
+    }
+
+    private fun queryPingoraOnce(query: String, proxyUrl: String, baseOrigin: String): List<AnimeSaltItem> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
         val sep = if (proxyUrl.contains("?")) "&" else "?"
         val fullUrl = "${proxyUrl}${sep}q=$encoded" +
             "&query_by=post_title,category,stars,director,imdb_id" +
@@ -878,11 +909,7 @@ class HDHub4uScraper(
                         val rawTitle = doc.optString("post_title", "").trim()
                         val rawLink = doc.optString("permalink", "").trim()
                         if (rawTitle.isBlank() || rawLink.isBlank()) continue
-                        val fullLink = when {
-                            rawLink.startsWith("http://") || rawLink.startsWith("https://") -> rawLink
-                            rawLink.startsWith("/") -> "$baseOrigin$rawLink"
-                            else -> "$baseOrigin/$rawLink"
-                        }
+                        val fullLink = normalizeHdhubUrl(rawLink, baseOrigin)
                         val thumb = doc.optString("post_thumbnail", "").trim()
                         val catsArr = doc.optJSONArray("category")
                         val cats = buildList {

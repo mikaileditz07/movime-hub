@@ -26,7 +26,7 @@ class PulseHdScraper(
 ) {
     companion object {
         const val SOURCE_NAME = "PulseHD"
-        const val DEFAULT_BASE_URL = "https://hdplay4u.tv"
+        const val DEFAULT_BASE_URL = "https://hdplay4u.net"
         private const val EP_PREFIX = "pulsehdep://"
         private const val SEAL_KEY_DEFAULT = "pa4u-stream-seal-v1"
         private const val SEAL_DIGEST_HEX =
@@ -66,10 +66,20 @@ class PulseHdScraper(
         }
     }
 
-    private val activeBaseUrl: String
-        get() = baseUrlProvider().trim().trimEnd('/').takeIf { isSafeHttpUrl(it) } ?: DEFAULT_BASE_URL
+    @Volatile
+    private var lastLiveOrigin: String = ""
 
-    private fun fetchText(url: String, referer: String = "$activeBaseUrl/"): String {
+    private val activeBaseUrl: String
+        get() = lastLiveOrigin.takeIf { isSafeHttpUrl(it) }
+            ?: baseUrlProvider().trim().trimEnd('/').takeIf { isSafeHttpUrl(it) }
+            ?: DEFAULT_BASE_URL
+
+    private fun extractOrigin(url: String): String {
+        val m = Regex("""^(https?://[^/?#]+)""", RegexOption.IGNORE_CASE).find(url.trim())
+        return m?.groupValues?.getOrNull(1).orEmpty().trimEnd('/')
+    }
+
+    private fun fetchTextWithFinalUrl(url: String, referer: String = "$activeBaseUrl/"): Pair<String, String> {
         return try {
             val req = Request.Builder()
                 .url(url)
@@ -79,11 +89,20 @@ class PulseHdScraper(
                 .header("Accept", "application/json, text/html, */*")
                 .build()
             AnimeStreamResolver.ipv4HttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) "" else resp.body?.string().orEmpty()
+                val finalUrl = resp.request.url.toString().ifBlank { url }
+                val origin = extractOrigin(finalUrl)
+                if (origin.contains("hdplay4u.", ignoreCase = true)) {
+                    lastLiveOrigin = origin
+                }
+                if (!resp.isSuccessful) finalUrl to "" else finalUrl to resp.body?.string().orEmpty()
             }
         } catch (_: Throwable) {
-            ""
+            url to ""
         }
+    }
+
+    private fun fetchText(url: String, referer: String = "$activeBaseUrl/"): String {
+        return fetchTextWithFinalUrl(url, referer).second
     }
 
     private fun normalizePoster(raw: String?, size: String = "w500"): String {
@@ -274,8 +293,9 @@ class PulseHdScraper(
         val pageUrl = decodePageUrl(epUrl)
         if (!isSafeHttpUrl(pageUrl)) return@withContext emptyList()
 
-        val html = fetchText(pageUrl)
+        val (finalPageUrl, html) = fetchTextWithFinalUrl(pageUrl)
         if (html.isBlank()) return@withContext emptyList()
+        val liveOrigin = extractOrigin(finalPageUrl).takeIf { isSafeHttpUrl(it) } ?: activeBaseUrl
 
         val playObj = extractWindowJson(html, "__PA_PLAY__") ?: return@withContext emptyList()
         val sealKey = Regex("""window\.__PA_SEAL_KEY__\s*=\s*["']([^"']+)["']""")
@@ -341,8 +361,8 @@ class PulseHdScraper(
 
         val headers = mapOf(
             "User-Agent" to STREAM_UA,
-            "Referer" to "$activeBaseUrl/",
-            "Origin" to activeBaseUrl
+            "Referer" to "$liveOrigin/",
+            "Origin" to liveOrigin
         )
 
         val backupUrls = mutableListOf<String>()
@@ -355,9 +375,8 @@ class PulseHdScraper(
             }
         }
 
-        // Fetch m3u8 to parse available qualities
-        val qualityLabel = fetchAndParseQuality(primaryUrl, headers)
-        val qualityVariants = parseQualityVariants(primaryUrl, headers)
+        // Fetch master m3u8 ONCE to parse both max quality label and variants (never block playback if slow)
+        val (qualityLabel, qualityVariants) = parseMasterPlaylistOnce(primaryUrl, headers)
 
         listOf(
             AnimeStream(
@@ -366,8 +385,8 @@ class PulseHdScraper(
                 url = primaryUrl,
                 type = AnimeStreamType.VIDEO,
                 kind = AnimeStreamKind.HLS,
-                refererUrl = "$activeBaseUrl/",
-                embedPageUrl = pageUrl,
+                refererUrl = "$liveOrigin/",
+                embedPageUrl = finalPageUrl.ifBlank { pageUrl },
                 userAgent = STREAM_UA,
                 sourceName = SOURCE_NAME,
                 qualityLabel = qualityLabel,
@@ -389,9 +408,12 @@ class PulseHdScraper(
         ).ifBlank { queryTitle.substringBefore("(").substringBefore("[").trim() }
         if (cleanQ.isBlank()) return@withContext emptyList()
 
-        val candidates = searchMoviesAndSeries(cleanQ)
+        val candidates = searchMoviesAndSeries(cleanQ).ifEmpty {
+            val shortQ = cleanQ.split(" ").filter { it.isNotBlank() }.take(3).joinToString(" ")
+            if (shortQ.isNotBlank() && shortQ != cleanQ) searchMoviesAndSeries(shortQ) else emptyList()
+        }
         val best = candidates.firstOrNull {
-            UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 68
+            UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 65
         } ?: return@withContext emptyList()
 
         val isSeries = !isMovieHint && best.type.equals("SERIES", true)
@@ -578,29 +600,30 @@ class PulseHdScraper(
         return sb.toString()
     }
 
-    private fun fetchAndParseQuality(m3u8Url: String, headers: Map<String, String>): String {
+    private fun parseMasterPlaylistOnce(
+        m3u8Url: String,
+        headers: Map<String, String>
+    ): Pair<String, List<AnimeStreamQualityVariant>> {
         val m3u8Body = try {
             val builder = Request.Builder()
                 .url(m3u8Url)
                 .get()
             headers.forEach { (k, v) -> builder.header(k, v) }
-            val request = builder.build()
-            AnimeStreamResolver.ipv4HttpClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return "AUTO"
+            val fastClient = AnimeStreamResolver.ipv4HttpClient.newBuilder()
+                .connectTimeout(3500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .readTimeout(3500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .build()
+            fastClient.newCall(builder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return "AUTO" to emptyList()
                 resp.body?.string().orEmpty()
             }
         } catch (_: Throwable) {
-            return "AUTO"
+            return "AUTO" to emptyList()
         }
-        if (m3u8Body.isBlank()) return "AUTO"
-        var maxLabel = "AUTO"
-        var maxRank = 0
-        val resRegex = Regex("""RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE)
-        for (m in resRegex.findAll(m3u8Body)) {
-            val w = m.groupValues[1].toIntOrNull() ?: 0
-            val h = m.groupValues[2].toIntOrNull() ?: 0
-            val lbl = normalizeResolutionLabel(w, h)
-            val rank = when (lbl) {
+        if (m3u8Body.isBlank()) return "AUTO" to emptyList()
+
+        val qualityRank = { lbl: String ->
+            when (lbl) {
                 "4K" -> 2160
                 "1440P" -> 1440
                 "1080P" -> 1080
@@ -609,47 +632,43 @@ class PulseHdScraper(
                 "360P" -> 360
                 else -> 0
             }
+        }
+
+        var maxLabel = "AUTO"
+        var maxRank = 0
+        val resRegex = Regex("""RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE)
+        for (m in resRegex.findAll(m3u8Body)) {
+            val w = m.groupValues[1].toIntOrNull() ?: 0
+            val h = m.groupValues[2].toIntOrNull() ?: 0
+            val lbl = normalizeResolutionLabel(w, h)
+            val rank = qualityRank(lbl)
             if (rank > maxRank) {
                 maxRank = rank
                 maxLabel = lbl
             }
         }
-        if (maxRank > 0) return maxLabel
-        return when {
-            m3u8Body.contains("1080p", ignoreCase = true) -> "1080P"
-            m3u8Body.contains("720p", ignoreCase = true) -> "720P"
-            m3u8Body.contains("480p", ignoreCase = true) -> "480P"
-            else -> "AUTO"
-        }
-    }
-
-    private fun parseQualityVariants(m3u8Url: String, headers: Map<String, String>): List<AnimeStreamQualityVariant> {
-        val m3u8Body = try {
-            val builder = Request.Builder()
-                .url(m3u8Url)
-                .get()
-            headers.forEach { (k, v) -> builder.header(k, v) }
-            val request = builder.build()
-            AnimeStreamResolver.ipv4HttpClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                resp.body?.string().orEmpty()
+        if (maxRank == 0) {
+            maxLabel = when {
+                m3u8Body.contains("1080p", ignoreCase = true) -> "1080P"
+                m3u8Body.contains("720p", ignoreCase = true) -> "720P"
+                m3u8Body.contains("480p", ignoreCase = true) -> "480P"
+                else -> "AUTO"
             }
-        } catch (_: Throwable) {
-            return emptyList()
         }
-        if (m3u8Body.isBlank()) return emptyList()
+
         val variants = mutableListOf<AnimeStreamQualityVariant>()
-        val lines = m3u8Body.lines().toList()
-        var currentUrl = ""
+        val lines = m3u8Body.lines()
         for (i in lines.indices) {
             val line = lines[i].trim()
             if (line.startsWith("#EXT-X-STREAM-INF:")) {
-                val resMatch = Regex("""RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE).find(line)
+                val resMatch = resRegex.find(line)
                 val w = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                 val h = resMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
-                val qualityLabel = normalizeResolutionLabel(w, h)
-                if (i + 1 < lines.size) {
-                    val rawNext = lines[i + 1].trim()
+                val qLbl = normalizeResolutionLabel(w, h)
+                var nextIdx = i + 1
+                while (nextIdx < lines.size && lines[nextIdx].trim().isBlank()) nextIdx++
+                if (nextIdx < lines.size) {
+                    val rawNext = lines[nextIdx].trim()
                     val resolvedUrl = when {
                         rawNext.startsWith("http", true) -> rawNext
                         rawNext.isNotBlank() && !rawNext.startsWith("#") -> runCatching {
@@ -658,29 +677,23 @@ class PulseHdScraper(
                         else -> ""
                     }
                     if (resolvedUrl.startsWith("http", true)) {
-                        val langMatch = Regex("""#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*NAME=\"([^\"]+)\""", RegexOption.IGNORE_CASE).find(line)
-                        val lang = langMatch?.groupValues?.getOrNull(1) ?: "Multi"
-                        variants.add(AnimeStreamQualityVariant(
-                            label = qualityLabel,
-                            url = resolvedUrl,
-                            headers = headers,
-                            language = lang,
-                            isHls = true
-                        ))
+                        variants.add(
+                            AnimeStreamQualityVariant(
+                                label = qLbl,
+                                url = resolvedUrl,
+                                headers = headers,
+                                language = "Multi",
+                                isHls = true
+                            )
+                        )
                     }
                 }
             }
         }
-        return variants.distinctBy { "${it.label}|${it.language}" }.sortedByDescending {
-            when (it.label) {
-                "4K" -> 2160
-                "1440P" -> 1440
-                "1080P" -> 1080
-                "720P" -> 720
-                "480P" -> 480
-                "360P" -> 360
-                else -> 0
-            }
-        }
+
+        val sortedVariants = variants
+            .distinctBy { "${it.label}|${it.language}" }
+            .sortedByDescending { qualityRank(it.label) }
+        return maxLabel to sortedVariants
     }
 }

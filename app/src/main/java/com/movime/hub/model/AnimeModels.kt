@@ -278,7 +278,7 @@ data class AnimeStream(
             .trim()
             .ifBlank { "Server ${index + 1}" }
         if (cleanName.equals("MovieBox", ignoreCase = true) ||
-            cleanName.equals("4KHDHub", ignoreCase = true) ||
+            cleanName.equals("PulseHD", ignoreCase = true) ||
             (cleanName.contains("(") && cleanName.endsWith(")"))
         ) {
             return cleanName
