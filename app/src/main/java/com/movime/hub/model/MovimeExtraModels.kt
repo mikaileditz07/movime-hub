@@ -51,5 +51,6 @@ data class AppSettingsState(
     val autoPlayNextEpisode: Boolean = true,
     val defaultScreenFit: ScreenFitOption = ScreenFitOption.FIT,
     val wifiOnlyDownloads: Boolean = false,
-    val useDohIpv4: Boolean = true
+    val useDohIpv4: Boolean = true,
+    val dohMode: String = "cloudflare"
 )

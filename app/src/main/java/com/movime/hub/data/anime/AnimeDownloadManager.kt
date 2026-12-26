@@ -443,6 +443,51 @@ class AnimeDownloadController private constructor(private val appContext: Contex
         }
     }
 
+    private fun sumExtInfSeconds(playlistText: String): Double {
+        var total = 0.0
+        val regex = Regex("""#EXTINF:([0-9]+(?:\.[0-9]+)?)""")
+        for (match in regex.findAll(playlistText)) {
+            total += match.groupValues[1].toDoubleOrNull() ?: 0.0
+        }
+        return total
+    }
+
+    private fun probeHlsDurationSeconds(
+        masterOrMediaUrl: String,
+        manifestText: String,
+        headers: Map<String, String>
+    ): Double {
+        val directSum = sumExtInfSeconds(manifestText)
+        if (directSum > 30.0) return directSum
+
+        val lines = manifestText.lineSequence().map { it.trim() }.toList()
+        var expectUri = false
+        var firstVariantUrl = ""
+        for (line in lines) {
+            if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                expectUri = true
+                continue
+            }
+            if (expectUri && line.isNotEmpty() && !line.startsWith("#")) {
+                firstVariantUrl = runCatching {
+                    java.net.URI(masterOrMediaUrl).resolve(line).toString()
+                }.getOrDefault("")
+                if (firstVariantUrl.startsWith("http", ignoreCase = true)) break
+                expectUri = false
+            }
+        }
+        if (firstVariantUrl.isBlank()) return 0.0
+
+        val mediaBody = runCatching {
+            val rb = okhttp3.Request.Builder().url(firstVariantUrl).get()
+            headers.forEach { (k, hv) -> if (hv.isNotBlank()) rb.header(k, hv) }
+            AnimeStreamResolver.ipv4ProbeHttpClient.newCall(rb.build()).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+            }
+        }.getOrDefault("")
+        return if (mediaBody.isNotBlank()) sumExtInfSeconds(mediaBody) else 0.0
+    }
+
     /**
      * Probes real available qualities and exact byte sizes for a given stream list
      * without inventing fake/duplicate sizes for unavailable tiers.
@@ -459,7 +504,7 @@ class AnimeDownloadController private constructor(private val appContext: Contex
         }
         if (playable.isEmpty()) return@withContext emptyList()
 
-        val durationSec = if (knownDurationMs >= 60_000L) {
+        val fallbackDurationSec = if (knownDurationMs >= 60_000L) {
             knownDurationMs / 1000.0
         } else if (isMovie) {
             110.0 * 60.0
@@ -533,6 +578,8 @@ class AnimeDownloadController private constructor(private val appContext: Contex
             }.getOrDefault("")
 
             if (manifest.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                val exactDurationSec = probeHlsDurationSeconds(targetStream.url, manifest, headers)
+                val durationSec = if (exactDurationSec > 30.0) exactDurationSec else fallbackDurationSec
                 val hasSeparateAudio = manifest.contains("#EXT-X-MEDIA:TYPE=AUDIO", ignoreCase = true)
                 val audioBps = if (hasSeparateAudio) 128_000.0 else 0.0
                 val avgBwRegex = Regex("""AVERAGE-BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
@@ -916,9 +963,9 @@ class AnimeDownloadController private constructor(private val appContext: Contex
                                     AnimeDownloadQuality.P1080 -> 1920
                                 }
                                 val maxBitrateBps = when (quality) {
-                                    AnimeDownloadQuality.P360 -> 900_000
+                                    AnimeDownloadQuality.P360 -> 950_000
                                     AnimeDownloadQuality.P480 -> 1_800_000
-                                    AnimeDownloadQuality.P720 -> 3_500_000
+                                    AnimeDownloadQuality.P720 -> 3_800_000
                                     AnimeDownloadQuality.P1080 -> Int.MAX_VALUE
                                 }
                                 val paramsBuilder = DefaultTrackSelector.Parameters.Builder(appContext)
@@ -931,10 +978,51 @@ class AnimeDownloadController private constructor(private val appContext: Contex
                                     paramsBuilder.setPreferredAudioLanguages(*isoCodes.toTypedArray())
                                 }
 
-                                val trackParams = paramsBuilder.build()
+                                // Strictly pick AT MOST ONE video track matching the selected quality tier
+                                // (prevents cinemascope or multi-track playlists from downloading 1GB instead of 400MB)
                                 for (periodIdx in 0 until preparedHelper.periodCount) {
+                                    val mappedTracks = preparedHelper.getTracks(periodIdx)
+                                    val videoCandidates = mutableListOf<Triple<androidx.media3.common.TrackGroup, Int, Pair<Int, Int>>>()
+                                    val audioCandidates = mutableListOf<Triple<androidx.media3.common.TrackGroup, Int, String>>()
+                                    for (group in mappedTracks.groups) {
+                                        if (group.type == androidx.media3.common.C.TRACK_TYPE_VIDEO) {
+                                            for (ti in 0 until group.length) {
+                                                val fmt = group.getTrackFormat(ti)
+                                                val h = fmt.height.coerceAtLeast(0)
+                                                val br = fmt.bitrate.coerceAtLeast(0)
+                                                videoCandidates.add(Triple(group.mediaTrackGroup, ti, h to br))
+                                            }
+                                        } else if (group.type == androidx.media3.common.C.TRACK_TYPE_AUDIO) {
+                                            for (ti in 0 until group.length) {
+                                                val fmt = group.getTrackFormat(ti)
+                                                val tag = "${fmt.language.orEmpty()} ${fmt.label.orEmpty()}".lowercase(Locale.US)
+                                                audioCandidates.add(Triple(group.mediaTrackGroup, ti, tag))
+                                            }
+                                        }
+                                    }
+
+                                    val pBuilder = paramsBuilder.build().buildUpon().clearOverrides()
+                                    val fittingVideo = videoCandidates
+                                        .filter { it.third.first in 1..quality.maxHeight && (it.third.second <= 0 || it.third.second <= maxBitrateBps) }
+                                        .maxWithOrNull(compareBy({ it.third.first }, { it.third.second }))
+                                        ?: videoCandidates.minByOrNull { if (it.third.first > 0) it.third.first else Int.MAX_VALUE }
+                                    if (fittingVideo != null) {
+                                        pBuilder.addOverride(
+                                            androidx.media3.common.TrackSelectionOverride(fittingVideo.first, fittingVideo.second)
+                                        )
+                                    }
+                                    if (audioCandidates.isNotEmpty()) {
+                                        val prefAudioLow = preferredAudio.lowercase(Locale.US).trim()
+                                        val matchedAudio = audioCandidates.firstOrNull { cand ->
+                                            isoCodes.any { code -> cand.third.contains(code) } ||
+                                                (prefAudioLow.isNotBlank() && cand.third.contains(prefAudioLow))
+                                        } ?: audioCandidates.first()
+                                        pBuilder.addOverride(
+                                            androidx.media3.common.TrackSelectionOverride(matchedAudio.first, matchedAudio.second)
+                                        )
+                                    }
                                     preparedHelper.clearTrackSelections(periodIdx)
-                                    preparedHelper.addTrackSelection(periodIdx, trackParams)
+                                    preparedHelper.addTrackSelection(periodIdx, pBuilder.build())
                                 }
 
                                 val builtReq = preparedHelper.getDownloadRequest(downloadId, null)

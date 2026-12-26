@@ -61,6 +61,19 @@ object AnimeStreamResolver {
 
     fun setDohEnabled(enabled: Boolean) {
         dohEnabled = enabled
+        com.movime.hub.data.network.MovimeDnsManager.applyMode(
+            if (enabled) com.movime.hub.data.network.MovimeDnsManager.getMode().let {
+                if (it == com.movime.hub.data.network.DohMode.SYSTEM) com.movime.hub.data.network.DohMode.CLOUDFLARE else it
+            } else com.movime.hub.data.network.DohMode.SYSTEM
+        )
+    }
+
+    fun setDohMode(modeId: String) {
+        val mode = com.movime.hub.data.network.DohMode.fromId(modeId)
+        dohEnabled = mode != com.movime.hub.data.network.DohMode.SYSTEM
+        com.movime.hub.data.network.MovimeDnsManager.applyMode(mode)
+        dohIpCache.clear()
+        dohFailedAtCache.clear()
     }
 
     fun isDohEnabled(): Boolean = dohEnabled
@@ -169,6 +182,7 @@ object AnimeStreamResolver {
             }
         }.getOrDefault(urlOrHost).trim().lowercase(Locale.US)
         if (cleanHost.isBlank()) return false
+        com.movime.hub.data.network.MovimeDnsManager.evictHost(cleanHost)
         dohFailedAtCache.remove(cleanHost)
         val dohList = resolveViaDohIpv4(cleanHost)
         return if (dohList.isNotEmpty()) {
@@ -180,43 +194,23 @@ object AnimeStreamResolver {
     }
 
     /**
-     * System-DNS-First IPv4 resolver with automatic Cloudflare/Google DoH failover:
-     * 1. Tries fast native system IPv4 DNS first (5-30ms on normal networks) and verifies it returns a real public IPv4.
-     * 2. Only invokes DoH (`1.1.1.1` / `1.0.0.1` / `8.8.8.8`) if system DNS fails, throws UnknownHostException,
-     *    or returns sinkholed/private IPs (`0.0.0.0`, `127.*`, `10.*`, etc.), preventing 5-second DoH stalls on Indian 5G carriers.
+     * DoH-FIRST IPv4 resolver powered by [MovimeDnsManager] (Cloudflare 1.1.1.1 / Google 8.8.8.8 / AdGuard).
+     * Queries encrypted DNS BEFORE ISP DNS so Indian 5G carriers cannot serve fake block-page public IPs.
      */
     val ipv4Dns: Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val cleanHost = hostname.trim().lowercase(Locale.US)
             if (cleanHost.isBlank()) return emptyList()
-            if (cleanHost == "1.1.1.1" || cleanHost == "1.0.0.1" || cleanHost == "8.8.8.8") {
-                return Dns.SYSTEM.lookup(cleanHost)
+            if (!dohEnabled) {
+                return runCatching { Dns.SYSTEM.lookup(cleanHost) }.getOrDefault(emptyList())
             }
-            dohIpCache[cleanHost]?.let { cached ->
-                if (cached.isNotEmpty()) return cached
+            return runCatching {
+                com.movime.hub.data.network.MovimeDnsManager.lookup(cleanHost)
+            }.getOrElse {
+                val fallback = resolveViaDohIpv4(cleanHost)
+                if (fallback.isNotEmpty()) fallback
+                else runCatching { Dns.SYSTEM.lookup(cleanHost) }.getOrDefault(emptyList())
             }
-
-            // 1. Try fast native System IPv4 DNS first (5-30ms) and verify public IPv4
-            val systemIpv4 = try {
-                InetAddress.getAllByName(cleanHost).filter { isValidPublicIpv4(it) }
-            } catch (_: Throwable) {
-                emptyList()
-            }
-            if (systemIpv4.isNotEmpty()) {
-                dohIpCache[cleanHost] = systemIpv4
-                return systemIpv4
-            }
-
-            // 2. Fallback to DoH only when System DNS fails or returns sinkholed/non-public IPs
-            if (dohEnabled) {
-                val fallbackDoh = resolveViaDohIpv4(cleanHost)
-                if (fallbackDoh.isNotEmpty()) {
-                    dohIpCache[cleanHost] = fallbackDoh
-                    return fallbackDoh
-                }
-            }
-
-            return runCatching { Dns.SYSTEM.lookup(cleanHost) }.getOrDefault(emptyList())
         }
     }
 

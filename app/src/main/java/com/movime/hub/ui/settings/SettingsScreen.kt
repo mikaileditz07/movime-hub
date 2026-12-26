@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
@@ -220,14 +221,133 @@ fun SettingsScreen(
                         }
                     )
 
-                    SettingsToggleRow(
-                        title = "DoH IPv4 DNS Resolver",
-                        subtitle = "Cloudflare & Google DNS-over-HTTPS (1.1.1.1 / 8.8.8.8)",
-                        checked = settings.useDohIpv4,
-                        onCheckedChange = { checked ->
-                            settingsRepo.updateSettings { it.copy(useDohIpv4 = checked) }
-                        }
+                    val activeDoh = com.movime.hub.data.network.DohMode.fromId(
+                        if (settings.useDohIpv4) settings.dohMode else "system"
                     )
+                    var showDohPicker by remember { mutableStateOf(false) }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showDohPicker = true }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Private DNS (DoH)",
+                                color = AnimeTextPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "${activeDoh.label} · ${activeDoh.subtitle}",
+                                color = AnimeTextSecondary,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = GlassChipFill
+                        ) {
+                            Text(
+                                text = activeDoh.badge,
+                                color = Color(0xFF4ADE80),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (showDohPicker) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { showDohPicker = false },
+                            containerColor = Color(0xFF141821),
+                            title = {
+                                Text(
+                                    "Private DNS (DoH)",
+                                    color = AnimeTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "Encrypt DNS queries & bypass ISP blocks on mobile data",
+                                        color = AnimeTextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                    com.movime.hub.data.network.DohMode.entries.forEach { mode ->
+                                        val selected = mode == activeDoh
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    settingsRepo.updateSettings {
+                                                        it.copy(
+                                                            useDohIpv4 = mode != com.movime.hub.data.network.DohMode.SYSTEM,
+                                                            dohMode = mode.id
+                                                        )
+                                                    }
+                                                    showDohPicker = false
+                                                },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (selected) Color(0xFF103326) else Color(0xFF1E2430)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Text(
+                                                            mode.label,
+                                                            color = AnimeTextPrimary,
+                                                            fontSize = 13.5.sp,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text(
+                                                            mode.badge,
+                                                            color = if (selected) Color(0xFF4ADE80) else AnimeTextSecondary,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                    Text(
+                                                        mode.subtitle,
+                                                        color = AnimeTextSecondary,
+                                                        fontSize = 11.sp
+                                                    )
+                                                }
+                                                if (selected) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = Color(0xFF4ADE80),
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                androidx.compose.material3.TextButton(onClick = { showDohPicker = false }) {
+                                    Text("Close", color = AnimeTextPrimary)
+                                }
+                            }
+                        )
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

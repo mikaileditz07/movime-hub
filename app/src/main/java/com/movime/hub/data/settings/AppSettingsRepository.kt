@@ -41,7 +41,7 @@ class AppSettingsRepository private constructor(context: Context) {
     fun updateSettings(transform: (AppSettingsState) -> AppSettingsState) {
         val next = transform(_settings.value)
         _settings.value = next
-        AnimeStreamResolver.setDohEnabled(next.useDohIpv4)
+        AnimeStreamResolver.setDohMode(if (next.useDohIpv4) next.dohMode else "system")
         saveSettings(next)
     }
 
@@ -74,11 +74,14 @@ class AppSettingsRepository private constructor(context: Context) {
             put("defaultScreenFit", s.defaultScreenFit.name)
             put("wifiOnlyDownloads", s.wifiOnlyDownloads)
             put("useDohIpv4", s.useDohIpv4)
+            put("dohMode", s.dohMode)
         }
     }
 
     fun importFromJson(obj: JSONObject?) {
         if (obj == null) return
+        val useDoh = obj.optBoolean("useDohIpv4", true)
+        val rawMode = obj.optString("dohMode", if (useDoh) "cloudflare" else "system").ifBlank { "cloudflare" }
         val next = AppSettingsState(
             defaultQuality = obj.optString("defaultQuality", "720p").ifBlank { "720p" },
             preferredDubLanguage = obj.optString("preferredDubLanguage", "Hindi").ifBlank { "Hindi" },
@@ -87,10 +90,11 @@ class AppSettingsRepository private constructor(context: Context) {
                 ScreenFitOption.valueOf(obj.optString("defaultScreenFit", ScreenFitOption.FIT.name))
             }.getOrDefault(ScreenFitOption.FIT),
             wifiOnlyDownloads = obj.optBoolean("wifiOnlyDownloads", false),
-            useDohIpv4 = obj.optBoolean("useDohIpv4", true)
+            useDohIpv4 = rawMode != "system",
+            dohMode = rawMode
         )
         _settings.value = next
-        AnimeStreamResolver.setDohEnabled(next.useDohIpv4)
+        AnimeStreamResolver.setDohMode(next.dohMode)
         saveSettings(next)
     }
 
@@ -102,6 +106,7 @@ class AppSettingsRepository private constructor(context: Context) {
             put("defaultScreenFit", state.defaultScreenFit.name)
             put("wifiOnlyDownloads", state.wifiOnlyDownloads)
             put("useDohIpv4", state.useDohIpv4)
+            put("dohMode", state.dohMode)
         }
         prefs.edit().putString(KEY_SETTINGS_JSON, obj.toString()).apply()
     }
@@ -110,7 +115,9 @@ class AppSettingsRepository private constructor(context: Context) {
         val raw = prefs.getString(KEY_SETTINGS_JSON, null) ?: return AppSettingsState()
         return runCatching {
             val obj = JSONObject(raw)
-            AppSettingsState(
+            val useDoh = obj.optBoolean("useDohIpv4", true)
+            val rawMode = obj.optString("dohMode", if (useDoh) "cloudflare" else "system").ifBlank { "cloudflare" }
+            val loaded = AppSettingsState(
                 defaultQuality = obj.optString("defaultQuality", "720p").ifBlank { "720p" },
                 preferredDubLanguage = obj.optString("preferredDubLanguage", "Hindi").ifBlank { "Hindi" },
                 autoPlayNextEpisode = obj.optBoolean("autoPlayNextEpisode", true),
@@ -118,8 +125,11 @@ class AppSettingsRepository private constructor(context: Context) {
                     ScreenFitOption.valueOf(obj.optString("defaultScreenFit", ScreenFitOption.FIT.name))
                 }.getOrDefault(ScreenFitOption.FIT),
                 wifiOnlyDownloads = obj.optBoolean("wifiOnlyDownloads", false),
-                useDohIpv4 = obj.optBoolean("useDohIpv4", true)
+                useDohIpv4 = rawMode != "system",
+                dohMode = rawMode
             )
+            AnimeStreamResolver.setDohMode(loaded.dohMode)
+            loaded
         }.getOrDefault(AppSettingsState())
     }
 
