@@ -1,8 +1,10 @@
 {
-  "rareAnimesBaseUrl": "https://rareanimes.foo",
+  "rareAnimesBaseUrl": "https://rareanimes.mov",
   "animeSaltBaseUrl": "https://animesalt.cx",
   "watchAnimeWorldBaseUrl": "https://watchanimeworld.one",
   "hiAnimeBaseUrl": "https://hianime.ba",
   "hdHub4uBaseUrl": "https://new19.hdhub4u.cl",
-  "pulseHdBaseUrl": "https://hdplay4u.net"
+  "pulseHdBaseUrl": "https://hdplay4u.net",
+  "pvrPlayBaseUrl": "https://ghar-baithe-free-movies-dekho-bina-rukawat-pvrplay-hd.pvrplay.fun",
+  "moviesDriveBaseUrl": "https://new7.moviesdrive.cyou"
 }

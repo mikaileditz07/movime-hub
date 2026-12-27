@@ -19,7 +19,7 @@ class RareAnimesScraper(
 ) {
     companion object {
         const val SOURCE_NAME = "RareAnimes"
-        const val FALLBACK_BASE_URL = "https://rareanimes.foo"
+        const val FALLBACK_BASE_URL = "https://rareanimes.mov"
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
     }
