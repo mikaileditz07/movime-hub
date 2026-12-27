@@ -329,6 +329,27 @@ class MovieBoxProvider(
             }.orEmpty()
         }
 
+        val playV2Deferred = async(Dispatchers.IO) {
+            withTimeoutOrNull(10_000L) {
+                val primaryLang = cachedDubs
+                    .firstOrNull { it.subjectId == primarySubjectId }
+                    ?.language
+                    ?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+                    ?: "Original Audio"
+                val rawDet = runCatching { getDetailsRaw(primarySubjectId) }.getOrNull()
+                val dp = rawDet?.optString("detailPath", "").orEmpty()
+                val titleHint = rawDet?.optString("title", "").orEmpty()
+                MovieBoxPlayV2Client.fetchQualityVariants(
+                    subjectId = primarySubjectId,
+                    detailPathHint = dp,
+                    titleHint = titleHint,
+                    season = se,
+                    episode = ep,
+                    languageLabel = primaryLang
+                )
+            }.orEmpty()
+        }
+
         val dubDeferreds = extraDubTargets.map { dub ->
             async(Dispatchers.IO) {
                 withTimeoutOrNull(10_000L) {
@@ -341,6 +362,7 @@ class MovieBoxProvider(
         }
 
         val allPairs = primaryDeferred.await() + dubDeferreds.awaitAll().flatten()
+        val playV2Variants = playV2Deferred.await()
 
         val rawVariants = allPairs.mapNotNull { (rel, langOverride) ->
             val mirror = rel.mirrors.firstOrNull() ?: return@mapNotNull null
@@ -371,6 +393,16 @@ class MovieBoxProvider(
                 rel.resolutionNum(),
                 url.contains("/preview/", ignoreCase = true)
             )
+        } + playV2Variants.map { v ->
+            val resNum = when {
+                v.label.contains("4K", true) -> 2160L
+                v.label.contains("1080", true) -> 1080L
+                v.label.contains("720", true) -> 720L
+                v.label.contains("480", true) -> 480L
+                v.label.contains("360", true) -> 360L
+                else -> 720L
+            }
+            Triple(v, resNum, v.url.contains("/preview/", ignoreCase = true))
         }
 
         if (rawVariants.isEmpty()) return@coroutineScope emptyList()
@@ -397,7 +429,7 @@ class MovieBoxProvider(
                 langs = allLangs,
                 url = primary.url,
                 type = AnimeStreamType.VIDEO,
-                kind = AnimeStreamKind.VIDEO,
+                kind = if (primary.isHls) AnimeStreamKind.HLS else AnimeStreamKind.VIDEO,
                 refererUrl = primary.headers["Referer"].orEmpty(),
                 embedPageUrl = primary.url,
                 userAgent = primary.headers["User-Agent"].orEmpty(),
