@@ -1354,4 +1354,4 @@ class AnimeDownloadController private constructor(private val appContext: Contex
             }
         }.getOrDefault(emptyList())
     }
-}
+} 
