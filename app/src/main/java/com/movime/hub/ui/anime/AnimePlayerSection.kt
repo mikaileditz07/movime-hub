@@ -1029,12 +1029,17 @@ private fun LumiNativeProVideoPlayer(
 
         val msFactory = DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory)
         val prefAudioStr = preferredAudioLanguage?.trim().orEmpty()
-        val syncedExternalAudioUrl = stream.audioTrackMap.entries
-            .firstOrNull { (k, u) ->
-                u.isNotBlank() && u != activePlayUrl &&
-                    ((prefAudioStr.isNotBlank() && k.contains(prefAudioStr, ignoreCase = true)) ||
-                        k.contains("MovieBox Sync", ignoreCase = true))
-            }?.value ?: stream.audioTrackUrl.takeIf { it.isNotBlank() && it != activePlayUrl }.orEmpty()
+        val wantsMovieBoxSync = prefAudioStr.contains("MovieBox Sync", ignoreCase = true) ||
+            (prefAudioStr.isNotBlank() && stream.audioTrackMap.keys.any { it.equals(prefAudioStr, ignoreCase = true) })
+        val syncedExternalAudioUrl = if (wantsMovieBoxSync) {
+            stream.audioTrackMap.entries
+                .firstOrNull { (k, u) ->
+                    u.isNotBlank() && u != activePlayUrl &&
+                        (k.equals(prefAudioStr, ignoreCase = true) || k.contains("MovieBox Sync", ignoreCase = true))
+                }?.value ?: stream.audioTrackUrl.takeIf { it.isNotBlank() && it != activePlayUrl }.orEmpty()
+        } else {
+            ""
+        }
 
         ExoPlayer.Builder(context)
             .setLoadControl(smoothLoadControl)

@@ -779,15 +779,38 @@ class AnimeHubViewModel(
             recommendationGenres = recGenres
         )
 
-        // Load voice cast / characters via AniList/Jikan metadata service
-        if (entry.meta?.cast.isNullOrEmpty()) {
+        // Load voice cast / characters (AniList/Jikan for anime, Cinemeta IMDb rating + cast for movies/series)
+        if (entry.meta?.cast.isNullOrEmpty() || entry.meta?.score.isNullOrBlank()) {
             castJob = viewModelScope.launch {
-                val castList = repository.fetchCastForDetail(entry)
-                if (castList.isNotEmpty()) {
-                    _detailState.update { st ->
-                        val currentEntry = st.entry ?: return@update st
-                        val updatedMeta = (currentEntry.meta ?: AnimeMeta()).copy(cast = castList)
-                        st.copy(entry = currentEntry.copy(meta = updatedMeta))
+                val isLiveAction = (entry.meta?.anilistId ?: 0) <= 0 && (isMov || entry.isWebSeries)
+                if (isLiveAction) {
+                    val info = com.movime.hub.data.metadata.CinemetaMovieHelper.fetchInfo(
+                        title = cleanTitle.ifBlank { rawTitle },
+                        yearHint = entry.meta?.year.orEmpty(),
+                        isMovie = isMov
+                    )
+                    if (info != null) {
+                        _detailState.update { st ->
+                            val currentEntry = st.entry ?: return@update st
+                            val baseMeta = currentEntry.meta ?: AnimeMeta()
+                            val updatedMeta = baseMeta.copy(
+                                score = baseMeta.score.ifBlank { info.rating },
+                                year = baseMeta.year.ifBlank { info.year },
+                                genres = if (baseMeta.genres.isNotEmpty()) baseMeta.genres else info.genres,
+                                overview = if (baseMeta.overview.length >= 25) baseMeta.overview else info.synopsis.ifBlank { baseMeta.overview },
+                                cast = if (baseMeta.cast.isNotEmpty()) baseMeta.cast else info.cast
+                            )
+                            st.copy(entry = currentEntry.copy(meta = updatedMeta))
+                        }
+                    }
+                } else {
+                    val castList = repository.fetchCastForDetail(entry)
+                    if (castList.isNotEmpty()) {
+                        _detailState.update { st ->
+                            val currentEntry = st.entry ?: return@update st
+                            val updatedMeta = (currentEntry.meta ?: AnimeMeta()).copy(cast = castList)
+                            st.copy(entry = currentEntry.copy(meta = updatedMeta))
+                        }
                     }
                 }
             }

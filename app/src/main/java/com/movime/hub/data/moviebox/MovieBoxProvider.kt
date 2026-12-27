@@ -330,7 +330,7 @@ class MovieBoxProvider(
         }
 
         val playV2Deferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(10_000L) {
+            withTimeoutOrNull(6_500L) {
                 val primaryLang = cachedDubs
                     .firstOrNull { it.subjectId == primarySubjectId }
                     ?.language

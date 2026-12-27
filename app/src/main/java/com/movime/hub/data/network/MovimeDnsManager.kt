@@ -56,8 +56,9 @@ enum class DohMode(
  * so Indian 5G carriers cannot return fake block-page public IPv4 addresses.
  */
 object MovimeDnsManager {
-    private const val CACHE_TTL_MS = 5L * 60L * 1000L
-    private const val MAX_CACHE_ENTRIES = 256
+    private const val CACHE_TTL_MS = 15L * 60L * 1000L
+    private const val DOH_FAILURE_COOLDOWN_MS = 60L * 1000L
+    private const val MAX_CACHE_ENTRIES = 512
 
     private data class CachedEntry(
         val addresses: List<InetAddress>,
@@ -70,16 +71,19 @@ object MovimeDnsManager {
     @Volatile
     private var activeResolver: Dns? = null
 
+    @Volatile
+    private var dohFailedUntilMs: Long = 0L
+
     private val cache = ConcurrentHashMap<String, CachedEntry>()
     private val resolverByMode = ConcurrentHashMap<DohMode, Dns>()
 
     private val bootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .writeTimeout(4, TimeUnit.SECONDS)
-            .callTimeout(6, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
+            .connectTimeout(1200, TimeUnit.MILLISECONDS)
+            .readTimeout(1500, TimeUnit.MILLISECONDS)
+            .writeTimeout(1200, TimeUnit.MILLISECONDS)
+            .callTimeout(1800, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
             .build()
     }
 
@@ -120,13 +124,18 @@ object MovimeDnsManager {
             }
         }
 
-        // DoH-FIRST resolution so ISP block pages (fake public IPv4) are completely bypassed
-        val resolver = activeResolver ?: getOrCreateDohResolver(mode).also { activeResolver = it }
-        val dohResolved = try {
-            val all = resolver.lookup(host)
-            val ipv4 = all.filterIsInstance<Inet4Address>()
-            if (ipv4.isNotEmpty()) ipv4 else all
-        } catch (_: Throwable) {
+        // DoH-FIRST resolution with fast 1.8s timeout & 60s failure cooldown so playback NEVER stalls for 2 minutes
+        val dohResolved = if (now >= dohFailedUntilMs) {
+            val resolver = activeResolver ?: getOrCreateDohResolver(mode).also { activeResolver = it }
+            try {
+                val all = resolver.lookup(host)
+                val ipv4 = all.filterIsInstance<Inet4Address>()
+                if (ipv4.isNotEmpty()) ipv4 else all
+            } catch (_: Throwable) {
+                dohFailedUntilMs = System.currentTimeMillis() + DOH_FAILURE_COOLDOWN_MS
+                emptyList()
+            }
+        } else {
             emptyList()
         }
 
