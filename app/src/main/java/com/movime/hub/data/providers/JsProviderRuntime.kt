@@ -1,5 +1,6 @@
 package com.movime.hub.data.providers
 
+import android.util.Base64
 import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.define
 import com.dokar.quickjs.binding.function
@@ -11,35 +12,59 @@ import com.movime.hub.model.AnimeStreamType
 import com.movime.hub.model.AnimeSubtitleTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.Jsoup
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Isolated QuickJS execution engine running off the main thread (`Dispatchers.IO`).
- * Binds only minimal HTTP/URL helpers compatible with the provider script contract
- * and enforces tight per-call timeouts and coroutine cancellation.
+ * Embedded QuickJS execution engine modeled after GalxPlay's QuickJsProviderRuntime + GalxHostBridge.
+ * Runs off the main thread (`Dispatchers.IO`) with:
+ *  - Cancellable OkHttp calls + HTTP/1.1 fallback on HTTP 103 / PROTOCOL_ERROR / stream reset
+ *  - 5 MB UTF-8 streaming body reader
+ *  - Lowercase merged response headers (preserving multi-value `set-cookie`)
+ *  - Full host bridge (`httpGet`, `httpPost`, `htmlSelect`, `base64Decode/Encode`, `resolveUrl`, `kvStore`, `console`)
+ *  - Automatic `BASE_URL_OVERRIDE` + `module.exports` + `__p.meta.baseUrl` support
  */
 object JsProviderRuntime {
 
-    private const val MAX_MEMORY_BYTES = 32L * 1024L * 1024L
+    private const val MAX_MEMORY_BYTES = 48L * 1024L * 1024L
     private const val MAX_STACK_BYTES = 1L * 1024L * 1024L
-    private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+    private const val MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 
-    private val scriptHttpClient = AnimeStreamResolver.ipv4HttpClient.newBuilder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .writeTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(7, TimeUnit.SECONDS)
+    // Per-provider in-memory KV store (caches MovieBox crypto sessions & tokens across calls)
+    private val kvStorage = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
+
+    private val scriptHttpClient: OkHttpClient = AnimeStreamResolver.ipv4HttpClient.newBuilder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
+
+    private val http1FallbackClient: OkHttpClient by lazy {
+        scriptHttpClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
+    }
 
     suspend fun searchAndResolveStreams(
         loaded: JsLoadedProvider,
@@ -92,131 +117,178 @@ object JsProviderRuntime {
     ): List<AnimeStream> {
         val queryJson = JSONObject.quote(queryTitle)
         val altJson = JSONArray(altTitles.distinct().take(4)).toString()
-        val baseOverrideJs = if (baseUrlOverride.isNotBlank()) {
-            "var BASE_URL_OVERRIDE = ${JSONObject.quote(baseUrlOverride)};\n"
-        } else {
-            ""
-        }
+        val baseOverrideLiteral = JSONObject.quote(baseUrlOverride.trim())
+        val activeProviderId = java.util.concurrent.atomic.AtomicReference(loaded.entry.id)
+
+        fun kvMap(): ConcurrentHashMap<String, String> =
+            kvStorage.getOrPut(activeProviderId.get()) { ConcurrentHashMap() }
+
+        var capturedJson: String? = null
+        var capturedError: String? = null
 
         val runnerScript = """
-            $baseOverrideJs
-            ${loaded.scriptSource}
-
-            (async function() {
-              if (typeof provider === "undefined" || !provider) return "[]";
-              const targetQuery = $queryJson;
-              const altList = $altJson;
-              const wantSeason = $seasonNumber;
-              const wantEp = $episodeNumber;
-              const wantMovie = ${if (isMovie) "true" else "false"};
-
-              function norm(s) {
-                return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-              }
-
-              function scoreTitle(query, candidate) {
-                const q = norm(query);
-                const c = norm(candidate);
-                if (!q || !c) return 0;
-                if (q === c) return 100;
-                if (c.indexOf(q) !== -1 || q.indexOf(c) !== -1) return 85;
-                const qt = q.split(/\s+/).filter(Boolean);
-                const ct = c.split(/\s+/).filter(Boolean);
-                if (!qt.length || !ct.length) return 0;
-                let hits = 0;
-                for (let i = 0; i < qt.length; i++) {
-                  if (ct.indexOf(qt[i]) !== -1) hits++;
+            try {
+              const __galxOut = await (async () => {
+                const module = { exports: {} };
+                const exports = module.exports;
+                const BASE_URL_OVERRIDE = $baseOverrideLiteral;
+                const kvStore = {
+                  async get(k) {
+                    const r = host.kvGetRaw(String(k || ""));
+                    if (!r || r.charAt(0) !== "1") return undefined;
+                    const payload = r.slice(2);
+                    try { return JSON.parse(payload); } catch (_) { return payload; }
+                  },
+                  async set(k, v) {
+                    if (v === undefined) return host.kvDelete(String(k || "")) === "1";
+                    return host.kvSetRaw(String(k || ""), JSON.stringify(v)) === "1";
+                  },
+                  async delete(k) { return host.kvDelete(String(k || "")) === "1"; },
+                  async keys() { try { return JSON.parse(host.kvKeysJson()); } catch (_) { return []; } },
+                  async clear() { return host.kvClear() === "1"; }
+                };
+                ${loaded.scriptSource}
+                const __p = (typeof provider !== "undefined"
+                  ? provider
+                  : (typeof globalThis.provider !== "undefined" ? globalThis.provider : module.exports));
+                if (!__p || typeof __p !== "object") {
+                  return "[]";
                 }
-                return Math.round((hits / qt.length) * 80);
-              }
+                if (__p.meta && typeof __p.meta === "object" && __p.meta.id) {
+                  host.setProviderId(String(__p.meta.id));
+                }
+                if (BASE_URL_OVERRIDE && __p.meta && typeof __p.meta === "object") {
+                  __p.meta = Object.assign({}, __p.meta, { baseUrl: BASE_URL_OVERRIDE });
+                }
 
-              const queries = [targetQuery];
-              for (let i = 0; i < altList.length; i++) {
-                if (altList[i] && queries.indexOf(altList[i]) === -1) queries.push(altList[i]);
-              }
+                const targetQuery = $queryJson;
+                const altList = $altJson;
+                const wantSeason = $seasonNumber;
+                const wantEp = $episodeNumber;
+                const wantMovie = ${if (isMovie) "true" else "false"};
 
-              let bestItem = null;
-              let bestScore = 0;
+                function norm(s) {
+                  return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+                }
 
-              for (let qi = 0; qi < Math.min(2, queries.length); qi++) {
-                let sRes = null;
+                function scoreTitle(query, candidate) {
+                  const q = norm(query);
+                  const c = norm(candidate);
+                  if (!q || !c) return 0;
+                  if (q === c) return 100;
+                  if (c.indexOf(q) !== -1 || q.indexOf(c) !== -1) return 85;
+                  const qt = q.split(/\s+/).filter(Boolean);
+                  const ct = c.split(/\s+/).filter(Boolean);
+                  if (!qt.length || !ct.length) return 0;
+                  let hits = 0;
+                  for (let i = 0; i < qt.length; i++) {
+                    if (ct.indexOf(qt[i]) !== -1) hits++;
+                  }
+                  return Math.round((hits / qt.length) * 80);
+                }
+
+                const queries = [targetQuery];
+                for (let i = 0; i < altList.length; i++) {
+                  if (altList[i] && queries.indexOf(altList[i]) === -1) queries.push(altList[i]);
+                }
+
+                let bestItem = null;
+                let bestScore = 0;
+
+                for (let qi = 0; qi < Math.min(2, queries.length); qi++) {
+                  let sRes = null;
+                  try {
+                    sRes = await __p.search(queries[qi], 1);
+                  } catch (e) {
+                    sRes = null;
+                  }
+                  const items = (sRes && Array.isArray(sRes.items)) ? sRes.items : (Array.isArray(sRes) ? sRes : []);
+                  for (let j = 0; j < items.length; j++) {
+                    const it = items[j];
+                    if (!it || !it.url) continue;
+                    const baseSc = Math.max(
+                      scoreTitle(targetQuery, it.title || it.name || ""),
+                      scoreTitle(queries[qi], it.title || it.name || "")
+                    );
+                    const itType = String(it.type || "").toLowerCase();
+                    const typeBonus = (wantMovie && itType === "movie") || (!wantMovie && itType && itType !== "movie") ? 10 : 0;
+                    const sc = baseSc + typeBonus;
+                    if (sc > bestScore) {
+                      bestScore = sc;
+                      bestItem = it;
+                    }
+                  }
+                  if (bestScore >= 85) break;
+                }
+
+                if (!bestItem || bestScore < 45) return "[]";
+
+                let details = null;
                 try {
-                  sRes = await provider.search(queries[qi], 1);
+                  details = await __p.getDetails(bestItem.url);
                 } catch (e) {
-                  sRes = null;
+                  return "[]";
                 }
-                const items = (sRes && Array.isArray(sRes.items)) ? sRes.items : [];
-                for (let j = 0; j < items.length; j++) {
-                  const it = items[j];
-                  if (!it || !it.url) continue;
-                  const sc = Math.max(
-                    scoreTitle(targetQuery, it.title || it.name || ""),
-                    scoreTitle(queries[qi], it.title || it.name || "")
-                  );
-                  if (sc > bestScore) {
-                    bestScore = sc;
-                    bestItem = it;
-                  }
-                }
-                if (bestScore >= 75) break;
-              }
+                if (!details) return "[]";
 
-              if (!bestItem || bestScore < 45) return "[]";
-
-              let details = null;
-              try {
-                details = await provider.getDetails(bestItem.url);
-              } catch (e) {
-                return "[]";
-              }
-              if (!details) return "[]";
-
-              const eps = Array.isArray(details.episodes) ? details.episodes : [];
-              let playUrl = "";
-              if (wantMovie || eps.length === 0) {
-                playUrl = (details.item && details.item.url) ? details.item.url : (eps[0] ? eps[0].url : bestItem.url);
-              } else {
-                let match = null;
-                for (let i = 0; i < eps.length; i++) {
-                  const ep = eps[i];
-                  if (!ep || !ep.url) continue;
-                  const sn = Number(ep.seasonNumber || ep.season || 1);
-                  const en = Number(ep.number || ep.ep || ep.episode || (i + 1));
-                  if (sn === wantSeason && en === wantEp) {
-                    match = ep;
-                    break;
-                  }
-                }
-                if (!match) {
+                const eps = Array.isArray(details.episodes) ? details.episodes : [];
+                let playUrl = "";
+                if (wantMovie || eps.length === 0) {
+                  playUrl = (details.item && details.item.url) ? details.item.url : (eps[0] ? eps[0].url : bestItem.url);
+                } else {
+                  let match = null;
                   for (let i = 0; i < eps.length; i++) {
                     const ep = eps[i];
                     if (!ep || !ep.url) continue;
+                    const sn = Number(ep.seasonNumber || ep.season || 1);
                     const en = Number(ep.number || ep.ep || ep.episode || (i + 1));
-                    if (en === wantEp) {
+                    if (sn === wantSeason && en === wantEp) {
                       match = ep;
                       break;
                     }
                   }
+                  if (!match) {
+                    for (let i = 0; i < eps.length; i++) {
+                      const ep = eps[i];
+                      if (!ep || !ep.url) continue;
+                      const en = Number(ep.number || ep.ep || ep.episode || (i + 1));
+                      if (en === wantEp) {
+                        match = ep;
+                        break;
+                      }
+                    }
+                  }
+                  playUrl = (match && match.url) ? match.url : (eps[0] && eps[0].url ? eps[0].url : "");
                 }
-                playUrl = (match && match.url) ? match.url : (eps[0] && eps[0].url ? eps[0].url : "");
-              }
 
-              if (!playUrl) return "[]";
+                if (!playUrl) return "[]";
 
-              let stRes = null;
-              try {
-                stRes = await provider.getStreams(playUrl);
-              } catch (e) {
-                return "[]";
-              }
-              const streams = (stRes && Array.isArray(stRes.streams)) ? stRes.streams : [];
-              return JSON.stringify(streams);
-            })();
+                let stRes = null;
+                try {
+                  stRes = await __p.getStreams(playUrl);
+                } catch (e) {
+                  return "[]";
+                }
+                const streams = (stRes && Array.isArray(stRes.streams)) ? stRes.streams : (Array.isArray(stRes) ? stRes : []);
+                return JSON.stringify(streams);
+              })();
+              __galxResolve(__galxOut);
+              __galxOut;
+            } catch (__err) {
+              __galxError(String(__err && __err.message ? __err.message : __err));
+              "[]";
+            }
         """.trimIndent()
 
-        val rawJson = quickJs(Dispatchers.IO) {
+        val evalOut = quickJs(Dispatchers.IO) {
             memoryLimit = MAX_MEMORY_BYTES
             maxStackSize = MAX_STACK_BYTES
+
+            define("console") {
+                function("log") { _ -> Unit }
+                function("warn") { _ -> Unit }
+                function("error") { _ -> Unit }
+            }
 
             define("host") {
                 asyncFunction("httpGet") { args ->
@@ -230,19 +302,75 @@ object JsProviderRuntime {
                     val headersJson = args.getOrNull(2)?.toString().orEmpty()
                     executeHttp(method = "POST", url = url, body = body, headersJson = headersJson)
                 }
+                function("htmlSelect") { args ->
+                    val html = args.getOrNull(0)?.toString().orEmpty()
+                    val selector = args.getOrNull(1)?.toString().orEmpty()
+                    val base = args.getOrNull(2)?.toString().orEmpty()
+                    htmlSelectJson(html, selector, base)
+                }
+                function("base64Decode") { args ->
+                    val raw = args.getOrNull(0)?.toString().orEmpty()
+                    runCatching {
+                        String(Base64.decode(raw, Base64.DEFAULT), Charsets.UTF_8)
+                    }.getOrDefault("")
+                }
+                function("base64Encode") { args ->
+                    val raw = args.getOrNull(0)?.toString().orEmpty()
+                    runCatching {
+                        Base64.encodeToString(raw.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                    }.getOrDefault("")
+                }
                 function("resolveUrl") { args ->
                     val base = args.getOrNull(0)?.toString().orEmpty()
                     val rel = args.getOrNull(1)?.toString().orEmpty()
                     resolveUrlSafe(base, rel)
                 }
-                function("log") { _ ->
-                    // Intentionally silent in production UI
+                function("log") { _ -> Unit }
+                function("setProviderId") { args ->
+                    val pid = args.getOrNull(0)?.toString()?.trim().orEmpty()
+                    if (pid.isNotBlank()) activeProviderId.set(pid)
                     Unit
+                }
+                function("kvGetRaw") { args ->
+                    val key = args.getOrNull(0)?.toString().orEmpty()
+                    val value = kvMap()[key]
+                    if (value != null) "1:$value" else "0:"
+                }
+                function("kvSetRaw") { args ->
+                    val key = args.getOrNull(0)?.toString().orEmpty()
+                    val value = args.getOrNull(1)?.toString().orEmpty()
+                    if (key.isNotBlank()) {
+                        kvMap()[key] = value
+                        "1"
+                    } else "0"
+                }
+                function("kvDelete") { args ->
+                    val key = args.getOrNull(0)?.toString().orEmpty()
+                    if (kvMap().remove(key) != null) "1" else "0"
+                }
+                function("kvKeysJson") { _ ->
+                    JSONArray(kvMap().keys.toList()).toString()
+                }
+                function("kvClear") { _ ->
+                    kvMap().clear()
+                    "1"
                 }
             }
 
-            evaluate<String>(runnerScript)
+            function("__galxResolve") { args ->
+                capturedJson = args.getOrNull(0)?.toString()
+            }
+            function("__galxError") { args ->
+                capturedError = args.getOrNull(0)?.toString()
+            }
+
+            evaluate<Any?>(runnerScript)
         }
+
+        if (!capturedError.isNullOrBlank()) {
+            return emptyList()
+        }
+        val rawJson = capturedJson ?: (evalOut as? String).orEmpty()
 
         return parseStreamsJson(
             rawJson = rawJson,
@@ -251,6 +379,23 @@ object JsProviderRuntime {
                 if (it.isNotBlank()) "${it.trimEnd('/')}/" else ""
             }
         )
+    }
+
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWith(Result.failure(e))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) {
+                    cont.resumeWith(Result.success(response))
+                } else {
+                    response.close()
+                }
+            }
+        })
     }
 
     private suspend fun executeHttp(
@@ -262,35 +407,32 @@ object JsProviderRuntime {
         if (!url.startsWith("http://", ignoreCase = true) &&
             !url.startsWith("https://", ignoreCase = true)
         ) {
-            return@withContext JSONObject()
-                .put("status", 0)
-                .put("ok", false)
-                .put("url", url)
-                .put("body", "")
-                .put("headers", JSONObject())
-                .toString()
+            return@withContext emptyHttpResult(url)
         }
 
-        runCatching {
+        try {
             val reqBuilder = Request.Builder().url(url)
             var contentType: String? = null
             var hasUa = false
 
             if (headersJson.isNotBlank()) {
-                val hdrObj = JSONObject(headersJson)
-                val keys = hdrObj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = hdrObj.optString(k, "")
-                    if (k.isBlank() || v.isBlank()) continue
-                    if (k.equals("User-Agent", ignoreCase = true)) hasUa = true
-                    if (k.equals("Content-Type", ignoreCase = true)) contentType = v
-                    reqBuilder.header(k, v)
+                val hdrObj = runCatching { JSONObject(headersJson) }.getOrNull()
+                if (hdrObj != null) {
+                    val keys = hdrObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next().trim()
+                        val v = hdrObj.optString(k, "")
+                        if (k.isBlank() || v.isBlank() || k.equals("Host", ignoreCase = true)) continue
+                        if (k.equals("User-Agent", ignoreCase = true)) hasUa = true
+                        if (k.equals("Content-Type", ignoreCase = true)) contentType = v
+                        reqBuilder.header(k, v)
+                    }
                 }
             }
             if (!hasUa) {
                 reqBuilder.header("User-Agent", AnimeStreamResolver.MOBILE_USER_AGENT)
             }
+            reqBuilder.header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
 
             if (method == "POST") {
                 val mediaType = (contentType ?: "application/x-www-form-urlencoded; charset=UTF-8")
@@ -300,36 +442,100 @@ object JsProviderRuntime {
                 reqBuilder.get()
             }
 
-            scriptHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                val respHeaders = JSONObject()
-                for (name in resp.headers.names()) {
-                    resp.header(name)?.let { respHeaders.put(name, it) }
+            val req = reqBuilder.build()
+
+            suspend fun runWith(client: OkHttpClient): String {
+                return client.newCall(req).awaitResponse().use { resp ->
+                    val bodyStream = resp.body?.byteStream()
+                    val text = if (bodyStream != null) {
+                        readLimitedUtf8(bodyStream, MAX_RESPONSE_BYTES)
+                    } else ""
+                    val mergedHeaders = JSONObject()
+                    val rawHeaders = resp.headers
+                    val seen = LinkedHashMap<String, String>()
+                    for (i in 0 until rawHeaders.size) {
+                        val name = rawHeaders.name(i).lowercase(Locale.US)
+                        val value = rawHeaders.value(i)
+                        val existing = seen[name]
+                        seen[name] = if (existing == null) value else "$existing; $value"
+                    }
+                    seen.forEach { (k, v) -> mergedHeaders.put(k, v) }
+                    JSONObject()
+                        .put("status", resp.code)
+                        .put("ok", resp.isSuccessful)
+                        .put("url", resp.request.url.toString().ifBlank { url })
+                        .put("body", text)
+                        .put("headers", mergedHeaders)
+                        .toString()
                 }
-                val source = resp.body?.source()
-                val text = if (source != null) {
-                    source.request(MAX_RESPONSE_BYTES.toLong())
-                    val readLen = minOf(MAX_RESPONSE_BYTES.toLong(), source.buffer.size)
-                    source.buffer.readUtf8(readLen)
-                } else {
-                    ""
-                }
-                JSONObject()
-                    .put("status", resp.code)
-                    .put("ok", resp.isSuccessful)
-                    .put("url", resp.request.url.toString().ifBlank { url })
-                    .put("body", text)
-                    .put("headers", respHeaders)
-                    .toString()
             }
-        }.getOrElse {
-            JSONObject()
-                .put("status", 0)
-                .put("ok", false)
-                .put("url", url)
-                .put("body", "")
-                .put("headers", JSONObject())
-                .toString()
+
+            try {
+                val first = runWith(scriptHttpClient)
+                val status = runCatching { JSONObject(first).optInt("status", 200) }.getOrDefault(200)
+                if (status in 100..199) runWith(http1FallbackClient) else first
+            } catch (e: IOException) {
+                val msg = e.message.orEmpty()
+                if (msg.contains("103") ||
+                    msg.contains("PROTOCOL_ERROR", ignoreCase = true) ||
+                    msg.contains("stream was reset", ignoreCase = true)
+                ) {
+                    runWith(http1FallbackClient)
+                } else {
+                    emptyHttpResult(url)
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyHttpResult(url)
         }
+    }
+
+    private fun readLimitedUtf8(stream: InputStream, limitBytes: Int): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (total < limitBytes) {
+            val toRead = minOf(buf.size, limitBytes - total)
+            val n = stream.read(buf, 0, toRead)
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            total += n
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
+
+    private fun emptyHttpResult(url: String): String {
+        return JSONObject()
+            .put("status", 0)
+            .put("ok", false)
+            .put("url", url)
+            .put("body", "")
+            .put("headers", JSONObject())
+            .toString()
+    }
+
+    private fun htmlSelectJson(html: String, selector: String, baseUrl: String): String {
+        if (html.isBlank() || selector.isBlank()) return "[]"
+        return runCatching {
+            val doc = Jsoup.parse(html, baseUrl)
+            val arr = JSONArray()
+            doc.select(selector).forEach { el ->
+                val attrs = JSONObject()
+                el.attributes().forEach { a -> attrs.put(a.key, a.value) }
+                arr.put(
+                    JSONObject()
+                        .put("text", el.text())
+                        .put("html", el.html())
+                        .put("outerHtml", el.outerHtml())
+                        .put("attrs", attrs)
+                        .put("href", el.absUrl("href").ifBlank { el.attr("href") })
+                        .put("src", el.absUrl("src").ifBlank { el.attr("src") })
+                )
+            }
+            arr.toString()
+        }.getOrDefault("[]")
     }
 
     private fun resolveUrlSafe(base: String, relative: String): String {

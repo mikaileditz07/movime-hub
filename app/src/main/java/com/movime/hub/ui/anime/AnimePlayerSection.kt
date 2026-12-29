@@ -2,7 +2,6 @@ package com.movime.hub.ui.anime
 
 import com.movime.hub.data.anime.AnimeStreamResolver
 import com.movime.hub.data.anime.HDHub4uScraper
-import com.movime.hub.data.anime.PulseHdScraper
 import com.movime.hub.data.settings.AppSettingsRepository
 import com.movime.hub.model.ScreenFitOption
 import android.annotation.SuppressLint
@@ -1212,7 +1211,7 @@ private fun LumiNativeProVideoPlayer(
                             for (i in 0 until group.length) {
                                 val format = group.getTrackFormat(i)
                                 if (format.height > 0 || format.width > 0) {
-                                    val label = PulseHdScraper.normalizeResolutionLabel(format.width, format.height)
+                                    val label = AnimeStreamResolver.normalizeResolutionLabel(format.width, format.height)
                                     val normRank = when (label) {
                                         "4K" -> 2160
                                         "1440P" -> 1440

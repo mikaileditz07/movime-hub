@@ -54,6 +54,18 @@ object AnimeStreamResolver {
     const val MOBILE_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
+    fun normalizeResolutionLabel(width: Int, height: Int): String {
+        return when {
+            width >= 3200 || height >= 1800 -> "4K"
+            width >= 2200 || height >= 1200 -> "1440P"
+            width >= 1600 || height >= 750 -> "1080P"
+            width >= 1000 || height >= 500 -> "720P"
+            width >= 640 || height >= 280 -> "480P"
+            height > 0 -> "360P"
+            else -> "AUTO"
+        }
+    }
+
     private val dohIpCache = java.util.concurrent.ConcurrentHashMap<String, List<InetAddress>>()
     private val dohFailedAtCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
 

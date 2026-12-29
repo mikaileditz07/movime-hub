@@ -595,7 +595,7 @@ class AnimeDownloadController private constructor(private val appContext: Contex
                         val rm = resRegex.find(line)
                         val w = rm?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                         val h = rm?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
-                        val normLbl = PulseHdScraper.normalizeResolutionLabel(w, h)
+                        val normLbl = AnimeStreamResolver.normalizeResolutionLabel(w, h)
                         val q = AnimeDownloadQuality.fromLabel(normLbl)
                         val estBytes = (((bw.toDouble() + audioBps) * durationSec) / 8.0).toLong()
                             .coerceAtLeast(1L * 1024L * 1024L)

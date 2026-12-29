@@ -103,13 +103,12 @@ class AnimeHubRepository(
 
         fun streamServerPriority(stream: AnimeStream): Int {
             return when {
-                stream.sourceName.equals(PulseHdScraper.SOURCE_NAME, ignoreCase = true) -> 96
+                stream.sourceName.equals(MovieBoxProvider.SOURCE_NAME, ignoreCase = true) -> 98
                 stream.sourceName.equals(PvrPlayScraper.SOURCE_NAME, ignoreCase = true) -> 95
                 stream.sourceName.equals(HDHub4uScraper.SOURCE_NAME, ignoreCase = true) -> 94
                 stream.sourceName.equals(AnimeSaltScraper.SOURCE_NAME, ignoreCase = true) -> 88
                 stream.sourceName.equals(WatchAnimeWorldScraper.SOURCE_NAME, ignoreCase = true) -> 86
                 stream.sourceName.equals(RareAnimesScraper.SOURCE_NAME, ignoreCase = true) -> 84
-                stream.sourceName.equals(MovieBoxProvider.SOURCE_NAME, ignoreCase = true) -> 70
                 else -> UnifiedAnimeMerger.serverPriorityScore(
                     label = stream.label,
                     url = stream.url,
@@ -137,10 +136,6 @@ class AnimeHubRepository(
 
     @Volatile
     var hdHub4uBaseUrl: String = HDHub4uScraper.FALLBACK_BASE_URL
-        private set
-
-    @Volatile
-    var pulseHdBaseUrl: String = PulseHdScraper.DEFAULT_BASE_URL
         private set
 
     @Volatile
@@ -173,23 +168,11 @@ class AnimeHubRepository(
 
     val movieBoxProvider = MovieBoxProvider()
 
-    val pulseHdScraper = PulseHdScraper(
-        baseUrlProvider = { pulseHdBaseUrl }
-    )
-
     val pvrPlayScraper = PvrPlayScraper(
         baseUrlProvider = { pvrPlayBaseUrl }
     )
 
-    fun getScraperDomainsStatus(): List<ScraperDomainInfo> = listOf(
-        ScraperDomainInfo("AnimeSalt (Ravok)", "animeSaltBaseUrl", animeSaltBaseUrl, lastConfigFetchSucceeded),
-        ScraperDomainInfo("WatchAnimeWorld (Zephyrix)", "watchAnimeWorldBaseUrl", watchAnimeWorldBaseUrl, lastConfigFetchSucceeded),
-        ScraperDomainInfo("RareAnimes (WatchNow)", "rareAnimesBaseUrl", baseUrl, lastConfigFetchSucceeded),
-        ScraperDomainInfo("HiAnime (Fallback)", "hiAnimeBaseUrl", hiAnimeBaseUrl, lastConfigFetchSucceeded),
-        ScraperDomainInfo("PulseHD (1080p HLS)", "pulseHdBaseUrl", pulseHdBaseUrl, lastConfigFetchSucceeded),
-        ScraperDomainInfo("PvrPlay (1080p HLS)", "pvrPlayBaseUrl", pvrPlayBaseUrl, lastConfigFetchSucceeded),
-        ScraperDomainInfo("HDHub4u (Movies & Series)", "hdHub4uBaseUrl", hdHub4uBaseUrl, lastConfigFetchSucceeded)
-    )
+    fun getScraperDomainsStatus(): List<ScraperDomainInfo> = emptyList()
 
     val unifiedMerger = UnifiedAnimeMerger(
         animeSaltScraper = animeSaltScraper,
@@ -263,12 +246,6 @@ class AnimeHubRepository(
                     data.optString("hdhub4uUrl", "")
                 ).firstOrNull { isSafeHttpUrl(it) }?.trim()?.trimEnd('/').orEmpty()
                 if (cfgHdHub.isNotBlank()) resolvedHdHubBase = cfgHdHub
-
-                listOf(
-                    data.optString("pulseHdBaseUrl", ""),
-                    data.optString("hdPlay4uBaseUrl", ""),
-                    data.optString("hdplay4uBaseUrl", "")
-                ).firstOrNull { isSafeHttpUrl(it) }?.trim()?.trimEnd('/')?.let { pulseHdBaseUrl = it }
 
                 data.optString("pvrPlayBaseUrl", "")
                     .takeIf { isSafeHttpUrl(it) }?.trim()?.trimEnd('/')?.let { pvrPlayBaseUrl = it }
@@ -1418,11 +1395,6 @@ class AnimeHubRepository(
                 movieBoxProvider.searchCatalogItems(trimmed)
             }.orEmpty()
         }
-        val pulseHdSearchDeferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(8000L) {
-                pulseHdScraper.searchMoviesAndSeries(trimmed)
-            }.orEmpty()
-        }
         val pvrPlaySearchDeferred = async(Dispatchers.IO) {
             withTimeoutOrNull(7500L) {
                 pvrPlayScraper.searchMoviesAndSeries(trimmed)
@@ -1431,7 +1403,6 @@ class AnimeHubRepository(
         val animeItems = animeSearchDeferred.await()
         val movieItems = movieSearchDeferred.await()
         val movieBoxItems = movieBoxSearchDeferred.await()
-        val pulseHdItems = pulseHdSearchDeferred.await()
         val pvrPlayItems = pvrPlaySearchDeferred.await()
 
         val combinedItems = buildList {
@@ -1443,35 +1414,25 @@ class AnimeHubRepository(
                 val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 8
                 Triple(item, HDHub4uScraper.SOURCE_NAME, s)
             }
-            val scoredPulseHd = pulseHdItems.map { item ->
-                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 12
-                Triple(item, PulseHdScraper.SOURCE_NAME, s)
-            }
             val scoredPvrPlay = pvrPlayItems.map { item ->
                 val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 10
                 Triple(item, PvrPlayScraper.SOURCE_NAME, s)
             }
             val scoredMovieBox = movieBoxItems.map { item ->
-                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 2
+                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 14
                 Triple(item, MovieBoxProvider.SOURCE_NAME, s)
             }
-            addAll((scoredPulseHd + scoredPvrPlay + scoredMovies + scoredAnime + scoredMovieBox).sortedByDescending { it.third }.map { it.first to it.second })
+            addAll((scoredMovieBox + scoredPvrPlay + scoredMovies + scoredAnime).sortedByDescending { it.third }.map { it.first to it.second })
         }
 
         // Step 2: Build cards immediately using scraper sitePoster first, falling back to verified AniList poster
         val scraperEntries = combinedItems.take(36).map { (saltItem, originSource) ->
             val isFromHdHub = originSource == HDHub4uScraper.SOURCE_NAME
-            val isFromPulseHd = originSource == PulseHdScraper.SOURCE_NAME
             val isFromPvrPlay = originSource == PvrPlayScraper.SOURCE_NAME
             val isFromMovieBox = originSource == MovieBoxProvider.SOURCE_NAME
-            val isNonAnimeSource = isFromHdHub || isFromPulseHd || isFromPvrPlay || isFromMovieBox
+            val isNonAnimeSource = isFromHdHub || isFromPvrPlay || isFromMovieBox
             val catItem = unifiedMerger.toCatalogItem(saltItem).let { base ->
                 when {
-                    isFromPulseHd -> base.copy(
-                        sourceName = PulseHdScraper.SOURCE_NAME,
-                        isMovieHint = saltItem.type.equals("MOVIE", ignoreCase = true),
-                        isSeriesHint = !saltItem.type.equals("MOVIE", ignoreCase = true)
-                    )
                     isFromPvrPlay -> base.copy(
                         sourceName = PvrPlayScraper.SOURCE_NAME,
                         isMovieHint = saltItem.type.equals("MOVIE", ignoreCase = true),
@@ -1643,7 +1604,6 @@ class AnimeHubRepository(
         val currentUrl = entry.item.url.trim()
         val currentExtras = entry.item.extraSourceUrls
         if (MovieBoxProvider.isMovieBoxUrl(currentUrl) ||
-            PulseHdScraper.isPulseHdUrl(currentUrl) ||
             PvrPlayScraper.isPvrPlayUrl(currentUrl)
         ) {
             return@withContext Pair(currentUrl, currentExtras)
@@ -1717,7 +1677,6 @@ class AnimeHubRepository(
         episodeCount: Int = 0
     ): Triple<Map<Int, AnimeSeason>, List<String>, Boolean> = withContext(Dispatchers.IO) {
         val details = when {
-            PulseHdScraper.isPulseHdUrl(postUrl) -> pulseHdScraper.fetchDetails(postUrl)
             PvrPlayScraper.isPvrPlayUrl(postUrl) -> pvrPlayScraper.fetchDetails(postUrl)
             MovieBoxProvider.isMovieBoxUrl(postUrl) -> movieBoxProvider.fetchAnimeSaltDetails(postUrl)
             hdHub4uScraper.matchesUrl(postUrl) -> hdHub4uScraper.fetchDetails(postUrl)
@@ -1824,94 +1783,40 @@ class AnimeHubRepository(
         val queryTitle = cleanTitle.ifBlank { activeRawPostTitle }
         val targetEpNum = episode.epNum.coerceAtLeast(1)
 
-        // Direct PvrPlay Movie / Web-Series episode resolution (4 parallel HLS/MP4 extract APIs)
+        // Direct PvrPlay Movie / Web-Series episode resolution + MovieBox parallel
         if (PvrPlayScraper.isPvrPlayUrl(primaryEpUrl)) {
+            val mbDef = if (queryTitle.isNotBlank()) {
+                async { fetchMovieBoxServerByTitle(queryTitle, seasonNumber, targetEpNum) }
+            } else null
             val pvrDef = async {
-                withTimeoutOrNull(11000L) {
+                withTimeoutOrNull(10000L) {
                     pvrPlayScraper.resolveEpisodeStreams(primaryEpUrl)
                 }.orEmpty()
             }
-            val phDef = if (queryTitle.isNotBlank()) {
-                async {
-                    withTimeoutOrNull(9000L) {
-                        pulseHdScraper.resolveByTitle(queryTitle, seasonNumber, targetEpNum, isMovie)
-                    }.orEmpty()
-                }
-            } else null
-            val mainStreams = pvrDef.await() + phDef?.await().orEmpty()
-            if (mainStreams.any { it.kind != AnimeStreamKind.EMBED }) {
-                return@withContext finalizeResolvedStreams(mainStreams)
-            }
-            val mbFallback = if (queryTitle.isNotBlank()) {
-                fetchMovieBoxServerByTitle(queryTitle, seasonNumber, targetEpNum)
-            } else emptyList()
-            return@withContext finalizeResolvedStreams(mainStreams + mbFallback)
+            return@withContext finalizeResolvedStreams(mbDef?.await().orEmpty() + pvrDef.await())
         }
 
-        // Direct PulseHD Movie / Web-Series episode resolution:
-        // Main servers: PulseHD + PvrPlay + HDHub4u. MovieBox ONLY as fallback if main servers have no playable streams!
-        if (PulseHdScraper.isPulseHdUrl(primaryEpUrl)) {
-            val phDef = async {
-                withTimeoutOrNull(12000L) {
-                    pulseHdScraper.resolveEpisodeStreams(primaryEpUrl)
-                }.orEmpty()
-            }
-            val pvrDef = if (queryTitle.isNotBlank()) {
-                async {
-                    withTimeoutOrNull(9000L) {
-                        pvrPlayScraper.resolveByTitle(queryTitle, seasonNumber, targetEpNum, isMovie)
-                    }.orEmpty()
-                }
-            } else null
-            val hdDef = if (queryTitle.isNotBlank()) {
-                async { fetchHdHub4uServersByTitle(queryTitle, seasonNumber, targetEpNum) }
-            } else null
-            val mainStreams = phDef.await() + pvrDef?.await().orEmpty() + hdDef?.await().orEmpty()
-            if (mainStreams.any { it.kind != AnimeStreamKind.EMBED }) {
-                return@withContext finalizeResolvedStreams(mainStreams)
-            }
-            val mbFallback = if (queryTitle.isNotBlank()) {
-                fetchMovieBoxServerByTitle(queryTitle, seasonNumber, targetEpNum)
-            } else emptyList()
-            return@withContext finalizeResolvedStreams(mainStreams + mbFallback)
-        }
-
-        // Direct MovieBox entry resolution:
-        // Try the 2 MAIN servers (PulseHD + HDHub4u) FIRST; use MovieBox as fallback if neither has playable streams!
+        // Direct MovieBox entry resolution (primary source — always resolves directly!)
         if (MovieBoxProvider.isMovieBoxUrl(primaryEpUrl)) {
-            val phDef = if (queryTitle.isNotBlank()) {
-                async {
-                    withTimeoutOrNull(11000L) {
-                        pulseHdScraper.resolveByTitle(queryTitle, seasonNumber, targetEpNum, isMovie)
-                    }.orEmpty()
-                }
-            } else null
-            val hdDef = if (queryTitle.isNotBlank()) {
-                async { fetchHdHub4uServersByTitle(queryTitle, seasonNumber, targetEpNum) }
-            } else null
             val mbDef = async {
-                withTimeoutOrNull(14000L) {
+                withTimeoutOrNull(15000L) {
                     movieBoxProvider.resolveEpisodeStreams(primaryEpUrl)
                 }.orEmpty()
             }
-
-            val mainStreams = phDef?.await().orEmpty() + hdDef?.await().orEmpty()
-            if (mainStreams.any { it.kind != AnimeStreamKind.EMBED }) {
-                return@withContext finalizeResolvedStreams(mainStreams)
-            }
+            val hdDef = if (queryTitle.isNotBlank()) {
+                async { fetchHdHub4uServersByTitle(queryTitle, seasonNumber, targetEpNum) }
+            } else null
             val mbStreams = mbDef.await()
-            return@withContext finalizeResolvedStreams(mainStreams + mbStreams)
+            if (mbStreams.any { it.kind != AnimeStreamKind.EMBED }) {
+                return@withContext finalizeResolvedStreams(mbStreams + hdDef?.await().orEmpty())
+            }
+            return@withContext finalizeResolvedStreams(hdDef?.await().orEmpty() + mbStreams)
         }
 
-        // Direct HDHub4u Movie / Web-Series episode resolution:
-        // Main 2 servers: PulseHD + HDHub4u. MovieBox ONLY as fallback if both return 0 streams!
+        // Direct HDHub4u Movie / Web-Series episode resolution + MovieBox parallel
         if (HDHub4uScraper.isHDHubEpisodeUrl(primaryEpUrl) || hdHub4uScraper.matchesUrl(primaryEpUrl)) {
-            val phDef = if (queryTitle.isNotBlank()) {
-                async {
-                    withTimeoutOrNull(9000L) {
-                        pulseHdScraper.resolveByTitle(queryTitle, seasonNumber, targetEpNum, isMovie)
-                    }.orEmpty()
-                }
+            val mbDef = if (queryTitle.isNotBlank()) {
+                async { fetchMovieBoxServerByTitle(queryTitle, seasonNumber, targetEpNum) }
             } else null
             val hdBundle = withTimeoutOrNull(14000L) {
                 hdHub4uScraper.fetchEpisodeMedia(primaryEpUrl)
@@ -1959,8 +1864,7 @@ class AnimeHubRepository(
                 }
             } else emptyList()
 
-            val phStreams = phDef?.await().orEmpty()
-            val mainStreams = phStreams + hdStreams
+            val mainStreams = mbDef?.await().orEmpty() + hdStreams
             if (mainStreams.any { it.kind != AnimeStreamKind.EMBED }) {
                 return@withContext finalizeResolvedStreams(mainStreams)
             }
@@ -2434,7 +2338,6 @@ class AnimeHubRepository(
         }
 
         if (stream.sourceName.equals(MovieBoxProvider.SOURCE_NAME, ignoreCase = true) ||
-            stream.sourceName.equals(PulseHdScraper.SOURCE_NAME, ignoreCase = true) ||
             stream.sourceName.equals(PvrPlayScraper.SOURCE_NAME, ignoreCase = true)
         ) {
             return stream.label.trim().ifBlank { stream.sourceName }
@@ -2696,11 +2599,9 @@ class AnimeHubRepository(
         val url = entry.item.url
         val src = entry.item.sourceName
         if (MovieBoxProvider.isMovieBoxUrl(url) ||
-            PulseHdScraper.isPulseHdUrl(url) ||
             PvrPlayScraper.isPvrPlayUrl(url) ||
             hdHub4uScraper.matchesUrl(url) ||
             src.equals(MovieBoxProvider.SOURCE_NAME, ignoreCase = true) ||
-            src.equals(PulseHdScraper.SOURCE_NAME, ignoreCase = true) ||
             src.equals(PvrPlayScraper.SOURCE_NAME, ignoreCase = true) ||
             src.equals(HDHub4uScraper.SOURCE_NAME, ignoreCase = true)
         ) return true
@@ -2844,10 +2745,9 @@ class AnimeHubRepository(
 
                 val fetchedLists = queries.map { q ->
                     async {
-                        val ph = withTimeoutOrNull(6500L) { pulseHdScraper.searchMoviesAndSeries(q) }.orEmpty()
+                        val mb = withTimeoutOrNull(6500L) { movieBoxProvider.searchCatalogItems(q) }.orEmpty()
                         val hd = withTimeoutOrNull(6500L) { hdHub4uScraper.searchMoviesAndSeries(q) }.orEmpty()
-                        val mb = withTimeoutOrNull(6000L) { movieBoxProvider.searchCatalogItems(q) }.orEmpty()
-                        ph + hd + mb
+                        mb + hd
                     }
                 }.awaitAll().flatten()
 
@@ -2871,7 +2771,6 @@ class AnimeHubRepository(
                         isMovieHint = wantMovie,
                         isSeriesHint = !wantMovie,
                         sourceName = when {
-                            PulseHdScraper.isPulseHdUrl(rawItem.url) -> PulseHdScraper.SOURCE_NAME
                             MovieBoxProvider.isMovieBoxUrl(rawItem.url) -> MovieBoxProvider.SOURCE_NAME
                             else -> HDHub4uScraper.SOURCE_NAME
                         }

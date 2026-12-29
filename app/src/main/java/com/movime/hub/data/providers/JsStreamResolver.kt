@@ -19,7 +19,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object JsStreamResolver {
 
-    const val PER_PROVIDER_TIMEOUT_MS = 8_000L
+    const val PER_PROVIDER_TIMEOUT_MS = 10_000L
+    const val MOVIEBOX_TIMEOUT_MS = 15_000L
 
     suspend fun resolveInParallel(
         queryTitle: String,
@@ -48,8 +49,13 @@ object JsStreamResolver {
         val batches = coroutineScope {
             providers.map { loaded ->
                 async {
+                    val timeoutMs = if (loaded.entry.id.equals("movieboxwatch", ignoreCase = true)) {
+                        MOVIEBOX_TIMEOUT_MS
+                    } else {
+                        PER_PROVIDER_TIMEOUT_MS
+                    }
                     val resolved = try {
-                        withTimeoutOrNull(PER_PROVIDER_TIMEOUT_MS) {
+                        withTimeoutOrNull(timeoutMs) {
                             JsProviderRuntime.searchAndResolveStreams(
                                 loaded = loaded,
                                 queryTitle = queryTitle,
