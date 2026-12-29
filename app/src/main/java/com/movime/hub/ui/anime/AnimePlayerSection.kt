@@ -2392,8 +2392,26 @@ private fun LumiNativeProVideoPlayer(
                                         it.language.contains(activeLang, ignoreCase = true)
                                 }
                             } else emptyList()
-                            (if (langMatches.isNotEmpty()) langMatches else stream.qualityVariants)
-                                .distinctBy { it.label.uppercase(Locale.US) }
+                            val rawPool = if (langMatches.isNotEmpty()) langMatches else stream.qualityVariants
+                            val resRegex = Regex("""(\d{3,4}[Pp]|4K|2K)""")
+                            rawPool
+                                .sortedWith(
+                                    compareByDescending<com.movime.hub.model.AnimeStreamQualityVariant> {
+                                        it.url == activePlayUrl || (selectedVariant == null && it.url == stream.url)
+                                    }.thenByDescending { it.isHls }
+                                )
+                                .distinctBy { v ->
+                                    val clean = v.label.trim().uppercase(Locale.US)
+                                    resRegex.find(clean)?.value?.uppercase(Locale.US) ?: clean
+                                }
+                                .sortedByDescending { v ->
+                                    val clean = v.label.trim().uppercase(Locale.US)
+                                    when {
+                                        clean.contains("4K") || clean.contains("2160") -> 2160
+                                        clean.contains("2K") || clean.contains("1440") -> 1440
+                                        else -> Regex("""\d{3,4}""").find(clean)?.value?.toIntOrNull() ?: 0
+                                    }
+                                }
                         }
                     }
 

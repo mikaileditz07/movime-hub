@@ -1173,7 +1173,33 @@ class AnimeHubRepository(
             rawObj.synopsis.isNotBlank() ||
             rawObj.anilistId > 0
 
-        val metaRes = if (explicitAdminPoster.isNotBlank() && (hasGistMeta || cachedMeta != null)) {
+        val isLiveActionGist = rawObj.isMovieOrSeriesHint && rawObj.anilistId <= 0
+        val metaRes = if (isLiveActionGist) {
+            val isMovHint = !rawObj.format.equals("SERIES", ignoreCase = true) &&
+                !rawObj.format.equals("WEBSERIES", ignoreCase = true)
+            val cInfo = withTimeoutOrNull(4500L) {
+                com.movime.hub.data.metadata.CinemetaMovieHelper.fetchInfo(
+                    title = effectiveQuery,
+                    yearHint = rawObj.year,
+                    isMovie = isMovHint
+                )
+            }
+            val combinedMeta = AnimeMeta(
+                anilistId = 0,
+                format = rawObj.format.ifBlank { if (isMovHint) "MOVIE" else "TV" },
+                score = rawObj.score.ifBlank { cInfo?.rating.orEmpty() },
+                year = rawObj.year.ifBlank { cInfo?.year.orEmpty() },
+                genres = rawObj.genres.ifEmpty { cInfo?.genres.orEmpty() },
+                overview = rawObj.synopsis.ifBlank { cInfo?.synopsis.orEmpty() },
+                cast = cInfo?.cast.orEmpty()
+            )
+            val p = explicitAdminPoster
+            ResolvedAnimeMetadata(
+                animeMeta = combinedMeta,
+                posterUrl = p,
+                backdropUrl = overrideBackdrop.ifBlank { p }
+            )
+        } else if (explicitAdminPoster.isNotBlank() && (hasGistMeta || cachedMeta != null)) {
             val baseMeta = cachedMeta?.animeMeta
             val combinedMeta = AnimeMeta(
                 anilistId = if (rawObj.anilistId > 0) rawObj.anilistId else (baseMeta?.anilistId ?: 0),
@@ -1287,13 +1313,37 @@ class AnimeHubRepository(
                         return@async cached.copy(displayCleanName = displayCleanName)
                     }
                 }
-                val metaRes = withTimeoutOrNull(7500L) {
-                    metadataService.resolveMetadataAndPoster(
-                        rawTitle = item.rawTitle,
-                        sitePoster = item.sitePoster,
-                        overridePoster = item.overridePoster,
-                        overrideBackdrop = item.overrideBackdrop
+                val isLiveActionCatItem = item.isMovieHint || item.isSeriesHint
+                val metaRes = if (isLiveActionCatItem) {
+                    val cInfo = withTimeoutOrNull(4500L) {
+                        com.movime.hub.data.metadata.CinemetaMovieHelper.fetchInfo(
+                            title = item.rawTitle,
+                            isMovie = item.isMovieHint && !item.isSeriesHint
+                        )
+                    }
+                    val p = item.overridePoster.ifBlank { item.sitePoster }
+                    ResolvedAnimeMetadata(
+                        animeMeta = AnimeMeta(
+                            anilistId = 0,
+                            format = if (item.isMovieHint && !item.isSeriesHint) "MOVIE" else "TV",
+                            score = cInfo?.rating.orEmpty(),
+                            year = cInfo?.year.orEmpty(),
+                            genres = cInfo?.genres.orEmpty(),
+                            overview = cInfo?.synopsis.orEmpty(),
+                            cast = cInfo?.cast.orEmpty()
+                        ),
+                        posterUrl = p,
+                        backdropUrl = item.overrideBackdrop.ifBlank { p }
                     )
+                } else {
+                    withTimeoutOrNull(7500L) {
+                        metadataService.resolveMetadataAndPoster(
+                            rawTitle = item.rawTitle,
+                            sitePoster = item.sitePoster,
+                            overridePoster = item.overridePoster,
+                            overrideBackdrop = item.overrideBackdrop
+                        )
+                    }
                 }
                 var resolvedPoster = metaRes?.posterUrl?.ifBlank { item.sitePoster } ?: item.sitePoster
                 var resolvedUrl = item.url
@@ -1692,15 +1742,20 @@ class AnimeHubRepository(
 
         val seasonsMap = unifiedMerger.toSeasonsMap(details)
         val totalEpisodes = seasonsMap.values.sumOf { it.episodes?.size ?: 0 }
+        val hasMultipleEpisodes = seasonsMap.size > 1 || totalEpisodes > 1
         val firstEpTitle = seasonsMap.values.firstOrNull()?.episodes?.firstOrNull()?.title.orEmpty()
-        val resolvedIsMovie = isMovie ||
-            details.type.equals("MOVIE", ignoreCase = true) ||
-            postUrl.contains("/movies/", ignoreCase = true) ||
-            details.seriesUrl.contains("/movies/", ignoreCase = true) ||
-            (seasonsMap.size == 1 && totalEpisodes <= 1 && (
-                firstEpTitle.contains("Full Movie", ignoreCase = true) ||
-                    com.movime.hub.model.isMovieEntry(details.title.ifBlank { rawTitle }, details.seriesUrl.ifBlank { postUrl }, null)
-                ))
+        val resolvedIsMovie = if (hasMultipleEpisodes) {
+            false
+        } else {
+            isMovie ||
+                details.type.equals("MOVIE", ignoreCase = true) ||
+                postUrl.contains("/movies/", ignoreCase = true) ||
+                details.seriesUrl.contains("/movies/", ignoreCase = true) ||
+                (seasonsMap.size == 1 && totalEpisodes <= 1 && (
+                    firstEpTitle.contains("Full Movie", ignoreCase = true) ||
+                        com.movime.hub.model.isMovieEntry(details.title.ifBlank { rawTitle }, details.seriesUrl.ifBlank { postUrl }, null)
+                    ))
+        }
 
         val finalSeasonsMap = if (resolvedIsMovie && seasonsMap.size == 1) {
             val onlyKey = seasonsMap.keys.first()

@@ -782,25 +782,43 @@ class AnimeHubViewModel(
         )
 
         // Load voice cast / characters (AniList/Jikan for anime, Cinemeta IMDb rating + cast for movies/series)
-        if (entry.meta?.cast.isNullOrEmpty() || entry.meta?.score.isNullOrBlank()) {
+        val isLiveActionSource = entry.item.sourceName.equals("HDHub4u", ignoreCase = true) ||
+            entry.item.sourceName.equals("PulseHD", ignoreCase = true) ||
+            entry.item.sourceName.equals("PvrPlay", ignoreCase = true) ||
+            entry.item.sourceName.equals("MovieBox", ignoreCase = true) ||
+            entry.item.sourceName.equals("SkymoviesHD", ignoreCase = true) ||
+            entry.item.sourceName.equals("Dramachi", ignoreCase = true) ||
+            entry.item.sourceName.equals("NetMirror", ignoreCase = true) ||
+            entry.item.isSeriesHint ||
+            (entry.item.isMovieHint && entry.meta?.overview?.contains("Anime News Network", ignoreCase = true) == true)
+        val isLiveActionEntry = isLiveActionSource || ((entry.meta?.anilistId ?: 0) <= 0 && (isMov || entry.isWebSeries))
+
+        if (entry.meta?.cast.isNullOrEmpty() || entry.meta?.score.isNullOrBlank() || isLiveActionSource) {
             castJob = viewModelScope.launch {
-                val isLiveAction = (entry.meta?.anilistId ?: 0) <= 0 && (isMov || entry.isWebSeries)
-                if (isLiveAction) {
+                if (isLiveActionEntry) {
+                    val safeYearHint = if (entry.meta?.overview?.contains("Anime News Network", ignoreCase = true) == true) {
+                        ""
+                    } else {
+                        entry.meta?.year.orEmpty()
+                    }
                     val info = com.movime.hub.data.metadata.CinemetaMovieHelper.fetchInfo(
                         title = cleanTitle.ifBlank { rawTitle },
-                        yearHint = entry.meta?.year.orEmpty(),
+                        yearHint = safeYearHint,
                         isMovie = isMov
                     )
                     if (info != null) {
                         _detailState.update { st ->
                             val currentEntry = st.entry ?: return@update st
                             val baseMeta = currentEntry.meta ?: AnimeMeta()
+                            val hasBogusAnimeMeta = baseMeta.anilistId > 0 && isLiveActionSource ||
+                                baseMeta.overview.contains("Anime News Network", ignoreCase = true)
                             val updatedMeta = baseMeta.copy(
-                                score = baseMeta.score.ifBlank { info.rating },
-                                year = baseMeta.year.ifBlank { info.year },
-                                genres = if (baseMeta.genres.isNotEmpty()) baseMeta.genres else info.genres,
-                                overview = if (baseMeta.overview.length >= 25) baseMeta.overview else info.synopsis.ifBlank { baseMeta.overview },
-                                cast = if (baseMeta.cast.isNotEmpty()) baseMeta.cast else info.cast
+                                anilistId = if (hasBogusAnimeMeta) 0 else baseMeta.anilistId,
+                                score = if (hasBogusAnimeMeta) info.rating.ifBlank { baseMeta.score } else baseMeta.score.ifBlank { info.rating },
+                                year = if (hasBogusAnimeMeta) info.year.ifBlank { baseMeta.year } else baseMeta.year.ifBlank { info.year },
+                                genres = if (hasBogusAnimeMeta && info.genres.isNotEmpty()) info.genres else if (baseMeta.genres.isNotEmpty()) baseMeta.genres else info.genres,
+                                overview = if (hasBogusAnimeMeta && info.synopsis.isNotBlank()) info.synopsis else if (baseMeta.overview.length >= 25) baseMeta.overview else info.synopsis.ifBlank { baseMeta.overview },
+                                cast = if (hasBogusAnimeMeta && info.cast.isNotEmpty()) info.cast else if (baseMeta.cast.isNotEmpty()) baseMeta.cast else info.cast
                             )
                             st.copy(entry = currentEntry.copy(meta = updatedMeta))
                         }
@@ -849,7 +867,13 @@ class AnimeHubViewModel(
                 episodeCount = entry.meta?.episodeCount ?: 0
             )
 
-            val effectiveIsMovie = isMov || resolvedIsMovie || resolvedUrl.contains("/movies/", ignoreCase = true)
+            val totalLoadedEpisodes = seasonsMap.values.sumOf { it.episodes?.size ?: 0 }
+            val hasMultipleEpisodes = seasonsMap.size > 1 || totalLoadedEpisodes > 1
+            val effectiveIsMovie = if (hasMultipleEpisodes) {
+                false
+            } else {
+                isMov || resolvedIsMovie || resolvedUrl.contains("/movies/", ignoreCase = true)
+            }
 
             if (seasonsMap.isEmpty()) {
                 _detailState.update { st ->
@@ -875,6 +899,14 @@ class AnimeHubViewModel(
                             item = currentEntry.item.copy(isMovieHint = true),
                             meta = (currentEntry.meta ?: AnimeMeta()).copy(format = "MOVIE")
                         )
+                    } else if (hasMultipleEpisodes) {
+                        currentEntry.copy(
+                            item = currentEntry.item.copy(isMovieHint = false),
+                            meta = (currentEntry.meta ?: AnimeMeta()).copy(
+                                format = if (currentEntry.meta?.format.equals("MOVIE", ignoreCase = true)) "TV"
+                                else currentEntry.meta?.format ?: "TV"
+                            )
+                        )
                     } else {
                         currentEntry
                     }
@@ -882,7 +914,7 @@ class AnimeHubViewModel(
                 st.copy(
                     entry = updatedEntry,
                     isMovie = effectiveIsMovie,
-                    nowPlayingLabel = if (effectiveIsMovie) "Movie • $cleanTitle" else st.nowPlayingLabel,
+                    nowPlayingLabel = if (effectiveIsMovie) "Movie • $cleanTitle" else cleanTitle,
                     isLoadingSeasons = false,
                     seasonsMap = seasonsMap,
                     browsingSeasonNum = chosenSeasonNum,
