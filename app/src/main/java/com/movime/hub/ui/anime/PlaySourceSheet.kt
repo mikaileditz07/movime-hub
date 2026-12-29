@@ -67,12 +67,15 @@ data class CleanSourceOption(
 private val QUALITY_FILTER_CHIPS = listOf("All", "1080p", "720p", "480p", "360p")
 
 fun buildCleanSourceOptions(streams: List<AnimeStream>): List<CleanSourceOption> {
+    val minValidVideoSizeBytes = 5L * 1024L * 1024L
     val raw = mutableListOf<CleanSourceOption>()
     streams.forEachIndexed { idx, st ->
         val hasSubs = st.subtitles.isNotEmpty()
         if (st.qualityVariants.isNotEmpty()) {
             st.qualityVariants.forEach { v ->
                 val normRes = normalizeQualityChip(v.label)
+                val rawSize = if (v.sizeBytes > 0L) v.sizeBytes else st.sizeBytes
+                val safeSize = if (rawSize >= minValidVideoSizeBytes) rawSize else 0L
                 raw.add(
                     CleanSourceOption(
                         streamIndex = idx,
@@ -80,7 +83,7 @@ fun buildCleanSourceOptions(streams: List<AnimeStream>): List<CleanSourceOption>
                         variant = v,
                         resolutionBadge = normRes,
                         resolutionRank = qualityRank(normRes),
-                        sizeBytes = if (v.sizeBytes > 0L) v.sizeBytes else st.sizeBytes,
+                        sizeBytes = safeSize,
                         formatLabel = if (v.isHls) "HLS" else v.format.ifBlank { "MP4" }.uppercase(Locale.US),
                         hasCc = v.hasSubtitles || hasSubs,
                         languageLabel = v.language.takeIf { it.isNotBlank() && !it.equals("Original Audio", true) }
@@ -90,6 +93,7 @@ fun buildCleanSourceOptions(streams: List<AnimeStream>): List<CleanSourceOption>
             }
         } else if (st.kind != AnimeStreamKind.EMBED || st.offlineDownloadId.isNotBlank()) {
             val normRes = normalizeQualityChip(st.qualityLabel.ifBlank { "HD" })
+            val safeSize = if (st.sizeBytes >= minValidVideoSizeBytes) st.sizeBytes else 0L
             raw.add(
                 CleanSourceOption(
                     streamIndex = idx,
@@ -97,7 +101,7 @@ fun buildCleanSourceOptions(streams: List<AnimeStream>): List<CleanSourceOption>
                     variant = null,
                     resolutionBadge = normRes,
                     resolutionRank = qualityRank(normRes),
-                    sizeBytes = st.sizeBytes,
+                    sizeBytes = safeSize,
                     formatLabel = when {
                         st.offlineDownloadId.isNotBlank() -> "OFFLINE"
                         st.kind == AnimeStreamKind.HLS -> "HLS"

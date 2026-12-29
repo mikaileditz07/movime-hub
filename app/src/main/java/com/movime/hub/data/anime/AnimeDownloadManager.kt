@@ -530,19 +530,44 @@ class AnimeDownloadController private constructor(private val appContext: Contex
             langFiltered.ifEmpty { targetStream.qualityVariants }
         } else emptyList()
 
+        fun isLikelyVideoContentType(ct: String?): Boolean {
+            val lower = ct.orEmpty().lowercase(Locale.US)
+            if (lower.isBlank()) return true
+            if (lower.contains("text/html") ||
+                lower.contains("mpegurl") ||
+                lower.contains("dash+xml") ||
+                lower.contains("application/json") ||
+                lower.contains("text/plain")
+            ) {
+                return false
+            }
+            return true
+        }
+
+        val minRealVideoBytes = 5L * 1024L * 1024L
+
         if (matchingVariants.isNotEmpty() && matchingVariants.none { it.isHls }) {
             for (v in matchingVariants) {
                 val q = AnimeDownloadQuality.fromLabel(v.label)
                 if (resultMap.containsKey(q)) continue
+                val reportedSize = v.sizeBytes.takeIf { it >= minRealVideoBytes }
+                if (reportedSize != null) {
+                    resultMap[q] = reportedSize to true
+                    continue
+                }
                 val headers = buildStreamHeaders(targetStream) + v.headers
                 val len = runCatching {
                     val rb = okhttp3.Request.Builder().url(v.url).head()
                     headers.forEach { (k, hv) -> if (hv.isNotBlank()) rb.header(k, hv) }
                     AnimeStreamResolver.ipv4StreamHttpClient.newCall(rb.build()).execute().use { resp ->
-                        resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                        if (!resp.isSuccessful || !isLikelyVideoContentType(resp.header("Content-Type"))) {
+                            -1L
+                        } else {
+                            resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                        }
                     }
                 }.getOrDefault(-1L)
-                if (len > 0L) {
+                if (len >= minRealVideoBytes) {
                     resultMap[q] = len to true
                 } else {
                     resultMap[q] = 0L to false
@@ -589,16 +614,24 @@ class AnimeDownloadController private constructor(private val appContext: Contex
                 manifest.lineSequence().forEach { rawLine ->
                     val line = rawLine.trim()
                     if (line.startsWith("#EXT-X-STREAM-INF:", ignoreCase = true)) {
-                        val bw = avgBwRegex.find(line)?.groupValues?.getOrNull(1)?.toLongOrNull()
-                            ?: bwRegex.find(line)?.groupValues?.getOrNull(1)?.toLongOrNull()
-                            ?: return@forEach
                         val rm = resRegex.find(line)
                         val w = rm?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                         val h = rm?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+                        val fallbackBps = when {
+                            h >= 2160 || w >= 3800 -> 8_000_000L
+                            h >= 1440 || w >= 2500 -> 4_500_000L
+                            h >= 1080 || w >= 1900 -> 2_600_000L
+                            h >= 720 || w >= 1200 -> 1_300_000L
+                            h >= 480 || w >= 800 -> 650_000L
+                            else -> 400_000L
+                        }
+                        val bw = avgBwRegex.find(line)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                            ?: bwRegex.find(line)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                            ?: fallbackBps
                         val normLbl = AnimeStreamResolver.normalizeResolutionLabel(w, h)
                         val q = AnimeDownloadQuality.fromLabel(normLbl)
                         val estBytes = (((bw.toDouble() + audioBps) * durationSec) / 8.0).toLong()
-                            .coerceAtLeast(1L * 1024L * 1024L)
+                            .coerceAtLeast(minRealVideoBytes)
                         val existing = resultMap[q]?.first ?: 0L
                         if (estBytes > existing) {
                             resultMap[q] = estBytes to true
@@ -614,15 +647,24 @@ class AnimeDownloadController private constructor(private val appContext: Contex
         }
 
         // 3. Fallback: single progressive file HEAD request for exact Content-Length
-        val headLen = runCatching {
-            val rb = okhttp3.Request.Builder().url(targetStream.url).head()
-            headers.forEach { (k, hv) -> if (hv.isNotBlank()) rb.header(k, hv) }
-            AnimeStreamResolver.ipv4StreamHttpClient.newCall(rb.build()).execute().use { resp ->
-                resp.header("Content-Length")?.toLongOrNull() ?: -1L
-            }
-        }.getOrDefault(-1L)
+        val headLen = if (isHls || isDash) {
+            -1L
+        } else {
+            runCatching {
+                val rb = okhttp3.Request.Builder().url(targetStream.url).head()
+                headers.forEach { (k, hv) -> if (hv.isNotBlank()) rb.header(k, hv) }
+                AnimeStreamResolver.ipv4StreamHttpClient.newCall(rb.build()).execute().use { resp ->
+                    if (!resp.isSuccessful || !isLikelyVideoContentType(resp.header("Content-Type"))) {
+                        -1L
+                    } else {
+                        resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    }
+                }
+            }.getOrDefault(-1L)
+        }
+        val validHeadLen = headLen.takeIf { it >= minRealVideoBytes } ?: 0L
         val singleQ = AnimeDownloadQuality.fromLabel(targetStream.qualityLabel.ifBlank { "720P" })
-        listOf(Triple(singleQ, headLen.coerceAtLeast(0L), headLen > 0L))
+        listOf(Triple(singleQ, validHeadLen, validHeadLen >= minRealVideoBytes))
     }
 
     /**

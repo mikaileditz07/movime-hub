@@ -486,9 +486,9 @@ object DefaultAnimeCategories {
 
 // ==================== Normalization, Filtering & Metadata Helpers ====================
 
-private val BRACKETS_REGEX = Regex("""\(.*?\)|\[.*?]""")
+private val BRACKETS_REGEX = Regex("""\(.*?\)|\[.*?]|\[[^\]]*$|\([^)]*$""")
 private val TITLE_NOISE_REGEX = Regex(
-    """hindi\s*dubbed|hindi|english|bengali|tamil|telugu|season\s*\d+|s\d+|episode\s*\d+|episodes|full\s*movie|imax|web[\s\-]*dl|webrip|10bit|x264|x265|hevc|ddp?5\.1|esub|hdtc|org|480p|720p|1080p|2160p|4k|dual\s*audio|multi\s*audio|watch\s*online|download|bluray|hdrip|hd""",
+    """\b(hindi\s*dubbed|hindi|english|bengali|tamil|telugu|malayalam|kannada|season\s*\d+|s\d{1,2}|episode\s*\d+|episodes|full\s*movie|imax|hq[\s\-]*hdtc|hdtc|hdts|cam[\s\-]*rip|camrip|cam|pre[\s\-]*dvd|predvd|dvd[\s\-]*scr|dvdscr|screener|web[\s\-]*dl|webrip|bluray|brrip|hdrip|hdcam|telesync|telecine|uncut|extended|remastered|v[1-9]|10bit|x264|x265|hevc|av1|ddp?5\.1|aac|esubs?|msubs?|org|dual\s*audio|multi\s*audio|multi|watch\s*online|download|480p|720p|1080p|2160p|4k|hd)\b|\.{2,}$""",
     RegexOption.IGNORE_CASE
 )
 private val TITLE_SEP_REGEX = Regex("""[-:|–—&]+""")
@@ -536,8 +536,8 @@ fun isSafeHttpUrl(url: String?): Boolean {
 fun cleanAnimeTitle(raw: String?): String {
     if (raw.isNullOrBlank()) return ""
     return raw
-        .replace(BRACKETS_REGEX, "")
-        .replace(TITLE_NOISE_REGEX, "")
+        .replace(BRACKETS_REGEX, " ")
+        .replace(TITLE_NOISE_REGEX, " ")
         .replace(TITLE_SEP_REGEX, " ")
         .replace(MULTI_SPACE_REGEX, " ")
         .trim()

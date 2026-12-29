@@ -1157,8 +1157,13 @@ class UnifiedAnimeMerger(
 
         for (seasonNum in allSeasonNums) {
             val rawEps = grouped[seasonNum].orEmpty()
-            val hasCompleteSeasonEps = rawEps.size > 1 ||
-                (rawEps.size == 1 && (rawEps.first().number.filter { it.isDigit() }.toIntOrNull() ?: 1) == 1)
+            val isMovieBoxEps = rawEps.any { it.url.startsWith("moviebox://", ignoreCase = true) }
+            val hasCompleteSeasonEps = isMovieBoxEps ||
+                rawEps.size > 1 ||
+                (rawEps.size == 1 && (
+                    details.availableSeasons.size <= 1 ||
+                        (rawEps.first().number.filter { it.isDigit() }.toIntOrNull() ?: 1) == 1
+                    ))
             if (rawEps.isNotEmpty() && hasCompleteSeasonEps) {
                 val eps = rawEps
                     .sortedBy { it.number.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 1 }

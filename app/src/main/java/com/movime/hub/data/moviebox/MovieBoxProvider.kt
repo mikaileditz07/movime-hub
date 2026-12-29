@@ -62,6 +62,8 @@ class MovieBoxProvider(
     }
 
     private val dubsCache = ConcurrentHashMap<String, List<MovieBoxAudioTrackOption>>()
+    private val searchCache = ConcurrentHashMap<String, Pair<Long, JSONObject>>()
+    private val detailsCache = ConcurrentHashMap<String, Pair<Long, JSONObject>>()
 
     private fun encId(s: String): String =
         runCatching { URLEncoder.encode(s, "UTF-8").replace("+", "%20") }.getOrDefault(s)
@@ -121,16 +123,27 @@ class MovieBoxProvider(
     }
 
     suspend fun searchRaw(query: String, page: Int = 1): JSONObject {
+        val cacheKey = "${query.trim().lowercase()}|$page"
+        val now = System.currentTimeMillis()
+        searchCache[cacheKey]?.let { (ts, cached) ->
+            if (now - ts < 180_000L) return cached
+        }
         val payload = JSONObject().apply {
             put("keyword", query)
             put("page", page)
             put("perPage", 15)
             put("subjectType", 0)
         }
-        return client.postObject("/wefeed-mobile-bff/subject-api/search/v2", payload)
+        val res = client.postObject("/wefeed-mobile-bff/subject-api/search/v2", payload)
+        searchCache[cacheKey] = now to res
+        return res
     }
 
     suspend fun getDetailsRaw(subjectId: String): JSONObject {
+        val now = System.currentTimeMillis()
+        detailsCache[subjectId]?.let { (ts, cached) ->
+            if (now - ts < 300_000L) return cached
+        }
         val path = "/wefeed-mobile-bff/subject-api/get?subjectId=${encId(subjectId)}"
         val details = client.getObject(path)
 
@@ -147,6 +160,7 @@ class MovieBoxProvider(
                 details.put("seasons", seasonInfo)
             }
         }
+        detailsCache[subjectId] = now to details
         return details
     }
 

@@ -43,9 +43,10 @@ class MovieBoxClient {
         AnimeStreamResolver.ipv4HttpClient.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(7, TimeUnit.SECONDS)
             .build()
     }
 
@@ -209,7 +210,8 @@ class MovieBoxClient {
         val startIdx = activeBaseIdx.get()
         var backoffMs = 50L
 
-        for (i in HOST_POOL.indices) {
+        val maxAttempts = minOf(3, HOST_POOL.size)
+        for (i in 0 until maxAttempts) {
             if (i > 0) {
                 delay(backoffMs)
                 backoffMs = 50L

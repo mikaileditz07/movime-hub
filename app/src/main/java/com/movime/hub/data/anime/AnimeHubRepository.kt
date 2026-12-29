@@ -1381,12 +1381,12 @@ class AnimeHubRepository(
 
         // Step 1: Fast MovieBox-first search (parallel with anime catalog merger for broad anime coverage)
         val movieBoxSearchDeferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(7000L) {
+            withTimeoutOrNull(10_000L) {
                 movieBoxProvider.searchCatalogItems(trimmed)
             }.orEmpty()
         }
         val animeSearchDeferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(6500L) {
+            withTimeoutOrNull(7_500L) {
                 unifiedMerger.searchUnified(trimmed)
             }.orEmpty()
         }

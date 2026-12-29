@@ -121,6 +121,8 @@ fun AnimeDetailOverlay(
 
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val libraryRepo = remember(context) { com.movime.hub.data.anime.AnimeLibraryRepository.getInstance(context) }
     val savedItems by libraryRepo.savedItems.collectAsStateWithLifecycle()
     val currentAnimeId = detailState.entry?.item?.stableId.orEmpty()
@@ -134,11 +136,19 @@ fun AnimeDetailOverlay(
     var showQuickNoteDialog by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
+    // Always clear any focused TextField/BasicTextField behind the overlay (prevents stray Paste | Select all popup)
+    LaunchedEffect(detailState.isOpen, detailState.isPlayerExpanded, isFullscreen) {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
     // Scroll back to top and close sheets whenever a new anime entry is opened
     LaunchedEffect(detailState.entry?.item?.stableId) {
         showDetailsSheet = false
         showDownloadSheet = false
         scrollState.scrollTo(0)
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
     }
 
     // Apply orientation & immersive bars for fullscreen playback
@@ -319,19 +329,21 @@ fun AnimeDetailOverlay(
                         Modifier.fillMaxWidth()
                     }
                 ) {
-                    AnimePlayerStage(
-                        detailState = detailState,
-                        isFullscreen = isFullscreen,
-                        onToggleFullscreen = { isFullscreen = !isFullscreen },
-                        onEpisodeEnded = { onStepEpisode(1) },
-                        onPositionChanged = onPlaybackPositionChanged,
-                        onProgressUpdated = onPlaybackProgressChanged,
-                        onSelectStream = onSelectStream,
-                        onSelectAudioTrack = onSelectAudioTrack,
-                        onEmbeddedAudioTracksChanged = onEmbeddedAudioTracksChanged,
-                        onRescueWithHiAnime = onRescueWithHiAnime,
-                        modifier = if (isFullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
-                    )
+                    androidx.compose.foundation.text.selection.DisableSelection {
+                        AnimePlayerStage(
+                            detailState = detailState,
+                            isFullscreen = isFullscreen,
+                            onToggleFullscreen = { isFullscreen = !isFullscreen },
+                            onEpisodeEnded = { onStepEpisode(1) },
+                            onPositionChanged = onPlaybackPositionChanged,
+                            onProgressUpdated = onPlaybackProgressChanged,
+                            onSelectStream = onSelectStream,
+                            onSelectAudioTrack = onSelectAudioTrack,
+                            onEmbeddedAudioTracksChanged = onEmbeddedAudioTracksChanged,
+                            onRescueWithHiAnime = onRescueWithHiAnime,
+                            modifier = if (isFullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
 

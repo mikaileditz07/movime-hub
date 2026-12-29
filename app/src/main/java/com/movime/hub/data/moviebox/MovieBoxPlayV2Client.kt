@@ -427,7 +427,7 @@ object MovieBoxPlayV2Client {
         val json = fetchPlayV2Json(cleanBase, params, watchReferer) ?: return@withContext emptyList()
         val data = json.optJSONObject("data") ?: return@withContext emptyList()
 
-        val variants = mutableListOf<AnimeStreamQualityVariant>()
+        val variants = mutableListOf<Pair<AnimeStreamQualityVariant, Int>>()
         val seenUrls = HashSet<String>()
 
         fun collectArray(arr: JSONArray?, forceHls: Boolean) {
@@ -486,7 +486,7 @@ object MovieBoxPlayV2Client {
                         sizeBytes = sizeBytes,
                         format = streamFormat,
                         hasSubtitles = hasSubs
-                    )
+                    ) to duration
                 )
             }
         }
@@ -495,6 +495,12 @@ object MovieBoxPlayV2Client {
         collectArray(data.optJSONArray("hls"), forceHls = true)
         collectArray(data.optJSONArray("dash"), forceHls = false)
 
-        variants
+        if (!isSeries) {
+            val nonClip = variants.filter { (_, dur) -> dur <= 0 || dur > 2700 }
+            if (nonClip.isNotEmpty()) {
+                return@withContext nonClip.map { it.first }
+            }
+        }
+        variants.map { it.first }
     }
 }
