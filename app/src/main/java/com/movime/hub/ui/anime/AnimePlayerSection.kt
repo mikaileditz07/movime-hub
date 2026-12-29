@@ -1272,12 +1272,27 @@ private fun LumiNativeProVideoPlayer(
                 }
                 videoQualities = vList
                     .sortedWith(compareByDescending<PlayerTrackOption> { it.isSelected }.thenByDescending { it.height })
-                    .distinctBy { it.label }
+                    .distinctBy { it.label.trim().uppercase(Locale.US) }
                     .sortedByDescending { it.height }
                 audioTracks = aList
                     .sortedByDescending { it.isSelected }
                     .distinctBy { it.label.trim().lowercase(Locale.US) }
                 subtitleTracks = sList
+                    .filterNot { sub ->
+                        val lower = sub.label.lowercase(Locale.US)
+                        lower.contains("visit -") ||
+                            lower.contains("visit ") ||
+                            lower.contains("raretoons") ||
+                            lower.contains("rareanimes") ||
+                            lower.contains("telegram") ||
+                            lower.contains("t.me/") ||
+                            lower.contains("for more anime") ||
+                            lower.contains("join us") ||
+                            lower.contains("subscribe") ||
+                            lower.contains("watermark")
+                    }
+                    .sortedByDescending { it.isSelected }
+                    .distinctBy { it.label.trim().lowercase(Locale.US) }
                 isSubtitleDisabled = C.TRACK_TYPE_TEXT in exoPlayer.trackSelectionParameters.disabledTrackTypes
                 if (aList.isNotEmpty()) {
                     val realLabels = aList.map { it.label }.distinct()

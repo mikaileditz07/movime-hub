@@ -1095,7 +1095,27 @@ class AnimeHubViewModel(
                         addAll(incomingJs)
                         resolution?.streams?.let { addAll(it) }
                     }
-                    val merged = combinedRaw.distinctBy { it.url.trimEnd('/') }
+                    val merged = combinedRaw
+                        .distinctBy { it.url.trimEnd('/') }
+                        .sortedWith(
+                            compareByDescending<AnimeStream> { it.offlineDownloadId.isNotBlank() }
+                                .thenByDescending { it.kind != com.movime.hub.model.AnimeStreamKind.EMBED }
+                                .thenByDescending { st ->
+                                    val hasHindi = st.langs.any { it.contains("hindi", ignoreCase = true) } ||
+                                        st.label.contains("hindi", ignoreCase = true)
+                                    val isMulti = st.langs.size >= 2 || st.label.contains("multi", ignoreCase = true)
+                                    val isTamilOnly = st.langs.size == 1 && st.langs.first().equals("tamil", ignoreCase = true)
+                                    when {
+                                        hasHindi && isMulti -> 5
+                                        hasHindi -> 4
+                                        isMulti -> 3
+                                        isTamilOnly -> 0
+                                        else -> 2
+                                    }
+                                }
+                                .thenByDescending { it.sourceName.contains("moviebox", ignoreCase = true) }
+                                .thenByDescending { it.subtitles.size }
+                        )
 
                     if (merged.isEmpty() && !isFinal) return
                     val currentlyPlayingUrl = _detailState.value.activeStream?.url.orEmpty()
@@ -1122,12 +1142,12 @@ class AnimeHubViewModel(
 
                     _detailState.update { st ->
                         if (alreadyPlayingDirect && !isFinal) return@update st
-                        val stickyLang = st.userPreferredAudioLanguage.trim()
+                        val stickyLang = st.userPreferredAudioLanguage.trim().ifBlank { "Hindi" }
                         val preferredStreamIdx = if (alreadyPlayingDirect) {
                             finalList.indexOfFirst {
                                 it.url.trimEnd('/') == currentlyPlayingUrl.trimEnd('/')
                             }.coerceAtLeast(0)
-                        } else if (stickyLang.isNotBlank() && finalList.isNotEmpty()) {
+                        } else if (finalList.isNotEmpty()) {
                             val startIdx = if (offlineRecord != null) 1 else 0
                             val topLangs = finalList.getOrNull(startIdx)?.langs.orEmpty()
                             if (topLangs.isEmpty() || topLangs.any {

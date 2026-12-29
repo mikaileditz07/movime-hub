@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object JsStreamResolver {
 
-    const val PER_PROVIDER_TIMEOUT_MS = 7_000L
+    const val PER_PROVIDER_TIMEOUT_MS = 8_000L
 
     suspend fun resolveInParallel(
         queryTitle: String,
@@ -33,8 +33,14 @@ object JsStreamResolver {
         val ctx = MovimeHubApp.appContext ?: return@withContext emptyList()
         val manager = JsProviderManager.getInstance(ctx)
         val typeFilter = if (isMovie || isWebSeries) "movie" else "anime"
-        val providers = manager.getActiveProviders(typeFilter)
-            .ifEmpty { manager.getActiveProviders(null) }
+        val typedProviders = manager.getActiveProviders(typeFilter)
+        val allProviders = manager.getActiveProviders(null)
+        val providers = buildList {
+            // Always run MovieBox alongside anime/movie providers (covers anime movies like Grave of the Fireflies + Hindi dubs)
+            allProviders.firstOrNull { it.entry.id.equals("movieboxwatch", ignoreCase = true) }?.let { add(it) }
+            typedProviders.forEach { p -> if (none { it.entry.id == p.entry.id }) add(p) }
+            if (isEmpty()) addAll(allProviders)
+        }
         if (providers.isEmpty()) return@withContext emptyList()
 
         val firstDelivered = AtomicBoolean(false)
@@ -59,18 +65,47 @@ object JsStreamResolver {
                         emptyList()
                     }
 
-                    if (resolved.any { it.kind != AnimeStreamKind.EMBED } &&
-                        firstDelivered.compareAndSet(false, true)
-                    ) {
-                        onFirstStreamReady?.invoke(resolved)
+                    val hasDirect = resolved.any { it.kind != AnimeStreamKind.EMBED }
+                    val hasHindiOrMulti = resolved.any { st ->
+                        st.langs.size >= 2 ||
+                            st.langs.any { it.contains("hindi", ignoreCase = true) || it.contains("multi", ignoreCase = true) } ||
+                            st.label.contains("hindi", ignoreCase = true) ||
+                            st.label.contains("moviebox", ignoreCase = true)
+                    }
+                    if (hasDirect && hasHindiOrMulti && firstDelivered.compareAndSet(false, true)) {
+                        onFirstStreamReady?.invoke(sortStreamsByHindiPriority(resolved))
                     }
                     resolved
                 }
             }.awaitAll()
         }
 
-        batches
-            .flatten()
-            .distinctBy { it.url.trimEnd('/') }
+        sortStreamsByHindiPriority(
+            batches
+                .flatten()
+                .distinctBy { it.url.trimEnd('/') }
+        )
+    }
+
+    private fun sortStreamsByHindiPriority(streams: List<AnimeStream>): List<AnimeStream> {
+        return streams.sortedWith(
+            compareByDescending<AnimeStream> { it.kind != AnimeStreamKind.EMBED }
+                .thenByDescending { st ->
+                    val hasHindi = st.langs.any { it.contains("hindi", ignoreCase = true) } ||
+                        st.label.contains("hindi", ignoreCase = true)
+                    val isMulti = st.langs.size >= 2 || st.label.contains("multi", ignoreCase = true)
+                    val isTamilOnly = st.langs.size == 1 && st.langs.first().equals("tamil", ignoreCase = true)
+                    when {
+                        hasHindi && isMulti -> 5
+                        hasHindi -> 4
+                        isMulti -> 3
+                        isTamilOnly -> 0
+                        else -> 2
+                    }
+                }
+                .thenByDescending { it.sourceName.contains("moviebox", ignoreCase = true) }
+                .thenByDescending { it.subtitles.size }
+                .thenByDescending { if (it.kind == AnimeStreamKind.HLS) 1 else 0 }
+        )
     }
 }

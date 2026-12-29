@@ -91,7 +91,6 @@ fun SettingsScreen(
 
     val settings by settingsRepo.settings.collectAsStateWithLifecycle()
     var storageUsageBytes by remember { mutableLongStateOf(downloadController.getOfflineStorageUsageBytes()) }
-    var isSyncingDomains by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
@@ -372,64 +371,6 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Clear Cache", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
-                    }
-                }
-            }
-
-            // Dynamic Scraper Domains
-            item {
-                SettingsGlassSection(title = "Active Scraper Domains (config.json)") {
-                    if (scraperDomains.isEmpty()) {
-                        Text("Using built-in fallback domains", color = AnimeTextSecondary, fontSize = 12.sp)
-                    } else {
-                        scraperDomains.forEach { domain ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(if (domain.isLive) Color(0xFF4ADE80) else Color(0xFFFBBF24))
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(domain.name, color = AnimeTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        text = domain.url,
-                                        color = AnimeTextSecondary,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Button(
-                        onClick = {
-                            isSyncingDomains = true
-                            viewModel.refreshHomeFeed()
-                            scope.launch {
-                                viewModel.checkForUpdatesManual()
-                                isSyncingDomains = false
-                                Toast.makeText(context, "Synced domains & live catalog", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        enabled = !isSyncingDomains,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (isSyncingDomains) {
-                            CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                        } else {
-                            Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(17.dp))
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Manual Sync Domains & Gist", fontWeight = FontWeight.ExtraBold)
                     }
                 }
             }

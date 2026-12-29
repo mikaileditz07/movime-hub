@@ -2521,6 +2521,19 @@ class AnimeHubRepository(
                 }
             }
                 .thenByDescending { it.kind != AnimeStreamKind.EMBED }
+                .thenByDescending { st ->
+                    val hasHindi = st.langs.any { it.contains("hindi", ignoreCase = true) } ||
+                        st.label.contains("hindi", ignoreCase = true)
+                    val isMulti = st.langs.size >= 2 || st.label.contains("multi", ignoreCase = true)
+                    val isTamilOnly = st.langs.size == 1 && st.langs.first().equals("tamil", ignoreCase = true)
+                    when {
+                        hasHindi && isMulti -> 5
+                        hasHindi -> 4
+                        isMulti -> 3
+                        isTamilOnly -> 0
+                        else -> 2
+                    }
+                }
                 .thenByDescending { streamServerPriority(it) }
                 .thenByDescending { it.langs.size > 1 }
                 .thenByDescending { it.langs.size }
