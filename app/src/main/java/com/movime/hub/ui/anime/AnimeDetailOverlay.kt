@@ -1207,7 +1207,7 @@ private fun EpisodeHorizontalScroller(
 }
 
 @Composable
-private fun RelatedAnimeGrid(
+internal fun RelatedAnimeGrid(
     recommendations: List<EnrichedAnimeEntry>,
     onOpenRelated: (EnrichedAnimeEntry) -> Unit,
     modifier: Modifier = Modifier
