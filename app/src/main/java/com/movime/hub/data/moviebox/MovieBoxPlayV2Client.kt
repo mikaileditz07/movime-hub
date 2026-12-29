@@ -462,13 +462,30 @@ object MovieBoxPlayV2Client {
                     hdrs[signKey] = signCookie
                 }
 
+                val sizeBytes = when {
+                    obj.optLong("size", 0L) > 0L -> obj.optLong("size", 0L)
+                    obj.optLong("sizeBytes", 0L) > 0L -> obj.optLong("sizeBytes", 0L)
+                    else -> obj.optString("size", "").trim().toLongOrNull() ?: 0L
+                }
+                val streamFormat = when {
+                    isHls -> "HLS"
+                    fmt.isNotBlank() -> fmt
+                    else -> "MP4"
+                }
+                val hasSubs = obj.optBoolean("hasCaption", false) ||
+                    data.optBoolean("hasResource", false) ||
+                    data.optJSONArray("captions")?.let { it.length() > 0 } == true
+
                 variants.add(
                     AnimeStreamQualityVariant(
                         label = label,
                         url = url,
                         headers = hdrs,
                         language = languageLabel.ifBlank { "Original Audio" },
-                        isHls = isHls
+                        isHls = isHls,
+                        sizeBytes = sizeBytes,
+                        format = streamFormat,
+                        hasSubtitles = hasSubs
                     )
                 )
             }

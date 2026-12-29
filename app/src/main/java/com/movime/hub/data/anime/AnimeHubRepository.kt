@@ -1379,50 +1379,30 @@ class AnimeHubRepository(
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@withContext emptyList()
 
-        // Step 1: Run parallel scraper search across 4-Tier Anime Merger, HDHub4u, AND MovieBox
-        val animeSearchDeferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(11000L) {
-                unifiedMerger.searchUnified(trimmed)
-            }.orEmpty()
-        }
-        val movieSearchDeferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(9500L) {
-                hdHub4uScraper.searchMoviesAndSeries(trimmed)
-            }.orEmpty()
-        }
+        // Step 1: Fast MovieBox-first search (parallel with anime catalog merger for broad anime coverage)
         val movieBoxSearchDeferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(9500L) {
+            withTimeoutOrNull(7000L) {
                 movieBoxProvider.searchCatalogItems(trimmed)
             }.orEmpty()
         }
-        val pvrPlaySearchDeferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(7500L) {
-                pvrPlayScraper.searchMoviesAndSeries(trimmed)
+        val animeSearchDeferred = async(Dispatchers.IO) {
+            withTimeoutOrNull(6500L) {
+                unifiedMerger.searchUnified(trimmed)
             }.orEmpty()
         }
-        val animeItems = animeSearchDeferred.await()
-        val movieItems = movieSearchDeferred.await()
         val movieBoxItems = movieBoxSearchDeferred.await()
-        val pvrPlayItems = pvrPlaySearchDeferred.await()
+        val animeItems = animeSearchDeferred.await()
 
         val combinedItems = buildList {
+            val scoredMovieBox = movieBoxItems.map { item ->
+                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 18
+                Triple(item, MovieBoxProvider.SOURCE_NAME, s)
+            }
             val scoredAnime = animeItems.map { item ->
                 val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title)
                 Triple(item, "ANIME", s)
             }
-            val scoredMovies = movieItems.map { item ->
-                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 8
-                Triple(item, HDHub4uScraper.SOURCE_NAME, s)
-            }
-            val scoredPvrPlay = pvrPlayItems.map { item ->
-                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 10
-                Triple(item, PvrPlayScraper.SOURCE_NAME, s)
-            }
-            val scoredMovieBox = movieBoxItems.map { item ->
-                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 14
-                Triple(item, MovieBoxProvider.SOURCE_NAME, s)
-            }
-            addAll((scoredMovieBox + scoredPvrPlay + scoredMovies + scoredAnime).sortedByDescending { it.third }.map { it.first to it.second })
+            addAll((scoredMovieBox + scoredAnime).sortedByDescending { it.third }.map { it.first to it.second })
         }
 
         // Step 2: Build cards immediately using scraper sitePoster first, falling back to verified AniList poster

@@ -255,7 +255,10 @@ data class AnimeStreamQualityVariant(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
     val language: String = "",
-    val isHls: Boolean = false
+    val isHls: Boolean = false,
+    val sizeBytes: Long = 0L,
+    val format: String = if (isHls) "HLS" else "MP4",
+    val hasSubtitles: Boolean = false
 )
 
 data class AnimeStream(
@@ -275,7 +278,8 @@ data class AnimeStream(
     val offlineDownloadId: String = "",
     val qualityLabel: String = "",
     val qualityVariants: List<AnimeStreamQualityVariant> = emptyList(),
-    val subtitles: List<AnimeSubtitleTrack> = emptyList()
+    val subtitles: List<AnimeSubtitleTrack> = emptyList(),
+    val sizeBytes: Long = 0L
 ) {
     val displayLabel: String
         get() = displayLabel(0)
@@ -378,7 +382,11 @@ data class AnimeDetailUiState(
     val hasTriedHiAnimeRescue: Boolean = false,
     val isLoadingRecommendations: Boolean = false,
     val recommendations: List<EnrichedAnimeEntry> = emptyList(),
-    val recommendationGenres: List<String> = emptyList()
+    val recommendationGenres: List<String> = emptyList(),
+    val isPlayerExpanded: Boolean = false,
+    val isSwitchingEpisode: Boolean = false,
+    val switchingEpisodeLabel: String = "",
+    val showPlaySourceSheet: Boolean = false
 ) {
     val sortedSeasonNumbers: List<Int>
         get() = seasonsMap.keys.sorted()

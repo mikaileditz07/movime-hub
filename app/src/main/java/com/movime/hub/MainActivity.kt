@@ -199,7 +199,11 @@ private fun MovimeHubRoot(
                 onEmbeddedAudioTracksChanged = { tracks, active ->
                     animeViewModel.onEmbeddedAudioTracksDetected(tracks, active)
                 },
-                onRescueWithHiAnime = { animeViewModel.rescueActiveEpisodeWithHiAnime() }
+                onRescueWithHiAnime = { animeViewModel.rescueActiveEpisodeWithHiAnime() },
+                onOpenPlaySourceSheet = { animeViewModel.openPlaySourceSheet() },
+                onDismissPlaySourceSheet = { animeViewModel.dismissPlaySourceSheet() },
+                onPlaySelectedSource = { idx, variantUrl -> animeViewModel.playSelectedSource(idx, variantUrl) },
+                onCollapsePlayer = { animeViewModel.collapsePlayer() }
             )
         }
 

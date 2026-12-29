@@ -1050,30 +1050,47 @@ class AnimeHubViewModel(
         } else {
             "S$seasonNum • EP ${episode.epNum} — ${episode.title}"
         }
+        val isSeamlessSwitch = state.isPlayerExpanded && state.streams.any {
+            it.kind != AnimeStreamKind.EMBED || it.offlineDownloadId.isNotBlank()
+        }
 
         _detailState.update { st ->
-            st.copy(
-                browsingSeasonNum = seasonNum,
-                playingSeasonNum = seasonNum,
-                playingEpIndex = epIndex,
-                nowPlayingLabel = epLabel,
-                isResolvingStream = true,
-                playerStatusMessage = if (state.isMovie) "Resolving movie stream…" else "Loading stream…",
-                streams = emptyList(),
-                fallbackExternalLinks = emptyList(),
-                audioTracks = emptyList(),
-                // Keep the user's chosen language across episodes & seasons of the same anime
-                selectedAudioTrack = st.userPreferredAudioLanguage,
-                activeStreamIndex = 0,
-                hasTriedHiAnimeRescue = false,
-                currentPlaybackPositionMs = initialResumeMs,
-                currentPlaybackDurationMs = 0L,
-                savedPlaybackPositionMs = initialResumeMs,
-                resumePositionToken = st.resumePositionToken + 1L
-            )
+            if (isSeamlessSwitch) {
+                st.copy(
+                    browsingSeasonNum = seasonNum,
+                    isSwitchingEpisode = true,
+                    switchingEpisodeLabel = if (state.isMovie) "LOADING MOVIE..." else "LOADING EPISODE ${episode.epNum}...",
+                    playerStatusMessage = "",
+                    hasTriedHiAnimeRescue = false
+                )
+            } else {
+                st.copy(
+                    browsingSeasonNum = seasonNum,
+                    playingSeasonNum = seasonNum,
+                    playingEpIndex = epIndex,
+                    nowPlayingLabel = epLabel,
+                    isResolvingStream = true,
+                    isSwitchingEpisode = false,
+                    switchingEpisodeLabel = "",
+                    playerStatusMessage = if (state.isMovie) "Resolving movie stream…" else "Loading stream…",
+                    streams = emptyList(),
+                    fallbackExternalLinks = emptyList(),
+                    audioTracks = emptyList(),
+                    // Keep the user's chosen language across episodes & seasons of the same anime
+                    selectedAudioTrack = st.userPreferredAudioLanguage,
+                    activeStreamIndex = 0,
+                    hasTriedHiAnimeRescue = false,
+                    currentPlaybackPositionMs = initialResumeMs,
+                    currentPlaybackDurationMs = 0L,
+                    savedPlaybackPositionMs = initialResumeMs,
+                    resumePositionToken = st.resumePositionToken + 1L
+                )
+            }
         }
-        latestPlaybackPositionMs = initialResumeMs
-        latestPlaybackDurationMs = 0L
+        if (!isSeamlessSwitch) {
+            latestPlaybackPositionMs = initialResumeMs
+            latestPlaybackDurationMs = 0L
+        }
 
         streamJob = viewModelScope.launch {
             val isWebSeriesEntry = state.entry?.isWebSeries == true
@@ -1198,7 +1215,12 @@ class AnimeHubViewModel(
                         }
 
                         st.copy(
+                            playingSeasonNum = seasonNum,
+                            playingEpIndex = epIndex,
+                            nowPlayingLabel = epLabel,
                             isResolvingStream = if (isFinal) false else finalList.isEmpty(),
+                            isSwitchingEpisode = false,
+                            switchingEpisodeLabel = "",
                             streams = finalList,
                             fallbackExternalLinks = resolution?.fallbackExternalLinks ?: st.fallbackExternalLinks,
                             activeStreamIndex = if (offlineRecord != null && !alreadyPlayingDirect) 0 else preferredStreamIdx,
@@ -1593,5 +1615,52 @@ class AnimeHubViewModel(
 
     fun closePicker() {
         _detailState.update { it.copy(pickerMode = AnimePickerMode.NONE) }
+    }
+
+    fun openPlaySourceSheet() {
+        _detailState.update { it.copy(showPlaySourceSheet = true) }
+    }
+
+    fun dismissPlaySourceSheet() {
+        _detailState.update { it.copy(showPlaySourceSheet = false) }
+    }
+
+    fun expandPlayer() {
+        _detailState.update { it.copy(isPlayerExpanded = true, showPlaySourceSheet = false) }
+    }
+
+    fun collapsePlayer() {
+        flushActiveWatchHistory(forceSync = true)
+        _detailState.update { it.copy(isPlayerExpanded = false, isSwitchingEpisode = false, switchingEpisodeLabel = "") }
+    }
+
+    fun playSelectedSource(streamIndex: Int, variantUrl: String? = null) {
+        _detailState.update { st ->
+            val targetStream = st.streams.getOrNull(streamIndex) ?: st.streams.firstOrNull()
+                ?: return@update st.copy(showPlaySourceSheet = false)
+            val updatedStreams = if (!variantUrl.isNullOrBlank() && targetStream.url != variantUrl) {
+                val chosenVariant = targetStream.qualityVariants.firstOrNull { it.url == variantUrl }
+                if (chosenVariant != null) {
+                    val patched = targetStream.copy(
+                        url = chosenVariant.url,
+                        kind = if (chosenVariant.isHls) AnimeStreamKind.HLS else AnimeStreamKind.VIDEO,
+                        headers = chosenVariant.headers.ifEmpty { targetStream.headers },
+                        qualityLabel = chosenVariant.label,
+                        sizeBytes = if (chosenVariant.sizeBytes > 0L) chosenVariant.sizeBytes else targetStream.sizeBytes
+                    )
+                    st.streams.toMutableList().apply { set(streamIndex.coerceIn(0, lastIndex), patched) }
+                } else {
+                    st.streams
+                }
+            } else {
+                st.streams
+            }
+            st.copy(
+                streams = updatedStreams,
+                activeStreamIndex = streamIndex.coerceIn(0, (updatedStreams.size - 1).coerceAtLeast(0)),
+                showPlaySourceSheet = false,
+                isPlayerExpanded = true
+            )
+        }
     }
 }

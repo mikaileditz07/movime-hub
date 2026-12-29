@@ -111,6 +111,10 @@ fun AnimeDetailOverlay(
     onPlaybackProgressChanged: (Long, Long) -> Unit = { _, _ -> },
     onEmbeddedAudioTracksChanged: (List<String>, String) -> Unit = { _, _ -> },
     onRescueWithHiAnime: () -> Unit = {},
+    onOpenPlaySourceSheet: () -> Unit = {},
+    onDismissPlaySourceSheet: () -> Unit = {},
+    onPlaySelectedSource: (Int, String?) -> Unit = { idx, _ -> onSelectStream(idx) },
+    onCollapsePlayer: () -> Unit = onClose,
     modifier: Modifier = Modifier
 ) {
     if (!detailState.isOpen) return
@@ -151,13 +155,79 @@ fun AnimeDetailOverlay(
     BackHandler(enabled = true) {
         when {
             isFullscreen -> isFullscreen = false
+            detailState.showPlaySourceSheet -> onDismissPlaySourceSheet()
             showQuickNoteDialog -> showQuickNoteDialog = false
             showDownloadSheet -> showDownloadSheet = false
             showDetailsSheet -> showDetailsSheet = false
             showSeasonMenu -> showSeasonMenu = false
             detailState.pickerMode != AnimePickerMode.NONE -> onClosePicker()
+            detailState.isPlayerExpanded -> onCollapsePlayer()
             else -> onClose()
         }
+    }
+
+    if (!detailState.isPlayerExpanded && !isFullscreen) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(Color(0xFF07070A))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        ) {
+            MovieDetailsLandingView(
+                detailState = detailState,
+                isSaved = isSaved,
+                onBack = onClose,
+                onToggleSave = {
+                    val entry = detailState.entry ?: return@MovieDetailsLandingView
+                    val nowSaved = libraryRepo.toggleSaved(
+                        entry = entry,
+                        cleanTitle = detailState.cleanTitle,
+                        isMovie = detailState.isMovie
+                    )
+                    android.widget.Toast.makeText(
+                        context,
+                        if (nowSaved) "Saved to My Library" else "Removed from Saved",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onPlayClick = { onOpenPlaySourceSheet() },
+                onDownloadClick = { showDownloadSheet = true },
+                onSelectSeason = onSelectSeason,
+                onSelectEpisodeForPlay = { epIdx ->
+                    onSelectEpisode(epIdx)
+                    onOpenPlaySourceSheet()
+                },
+                onEpisodeDownloadClick = { _ -> showDownloadSheet = true },
+                onOpenRelated = onOpenRelated
+            )
+        }
+
+        if (detailState.showPlaySourceSheet) {
+            PlaySourceBottomSheet(
+                title = detailState.cleanTitle,
+                subtitle = detailState.nowPlayingLabel,
+                streams = detailState.streams,
+                isLoading = detailState.isResolvingStream || detailState.isLoadingSeasons,
+                isDownloadMode = false,
+                onSelectOption = { opt ->
+                    onPlaySelectedSource(opt.streamIndex, opt.variant?.url)
+                },
+                onDismiss = onDismissPlaySourceSheet
+            )
+        }
+
+        if (showDownloadSheet) {
+            AnimeDownloadBottomSheet(
+                detailState = detailState,
+                onSelectSeasonForDownload = onSelectSeason,
+                onDismiss = { showDownloadSheet = false }
+            )
+        }
+        return
     }
 
     val rootModifier = if (isFullscreen) {

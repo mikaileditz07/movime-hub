@@ -388,7 +388,10 @@ class MovieBoxProvider(
                     url = url,
                     headers = headerMap,
                     language = langName,
-                    isHls = false
+                    isHls = false,
+                    sizeBytes = rel.sizeBytes ?: 0L,
+                    format = "MP4",
+                    hasSubtitles = true
                 ),
                 rel.resolutionNum(),
                 url.contains("/preview/", ignoreCase = true)
@@ -436,7 +439,8 @@ class MovieBoxProvider(
                 sourceName = SOURCE_NAME,
                 qualityLabel = primary.label,
                 headers = primary.headers,
-                qualityVariants = sortedVariants
+                qualityVariants = sortedVariants,
+                sizeBytes = primary.sizeBytes
             )
         )
     }

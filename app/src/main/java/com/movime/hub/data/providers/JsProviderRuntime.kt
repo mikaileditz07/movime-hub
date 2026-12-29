@@ -653,6 +653,11 @@ object JsProviderRuntime {
             }
 
             val quality = obj.optString("quality").trim()
+            val sizeBytes = when {
+                obj.optLong("sizeBytes", 0L) > 0L -> obj.optLong("sizeBytes", 0L)
+                obj.optLong("size", 0L) > 0L -> obj.optLong("size", 0L)
+                else -> obj.optString("size", "").trim().toLongOrNull() ?: 0L
+            }
             val label = if (quality.isNotBlank() && !quality.equals("auto", ignoreCase = true)) {
                 "$cleanName • $quality"
             } else {
@@ -671,7 +676,8 @@ object JsProviderRuntime {
                     sourceName = cleanName,
                     headers = headersMap,
                     qualityLabel = quality,
-                    subtitles = subtitles
+                    subtitles = subtitles,
+                    sizeBytes = sizeBytes
                 )
             )
         }
