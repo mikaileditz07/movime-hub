@@ -27,7 +27,9 @@ import com.movime.hub.model.EnrichedAnimeEntry
 import com.movime.hub.model.GistRawAnimeEntry
 import com.movime.hub.model.SearchFilterType
 import com.movime.hub.model.detectSeasonFromTitle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1042,100 +1044,199 @@ class AnimeHubViewModel(
         latestPlaybackDurationMs = 0L
 
         streamJob = viewModelScope.launch {
-            val resolution = try {
-                repository.resolveEpisodeStreams(
-                    episode = episode,
-                    activeRawPostTitle = state.rawPostTitle,
-                    cleanTitle = state.cleanTitle,
-                    seasonNumber = seasonNum,
-                    isMovie = state.isMovie,
-                    altTitles = state.entry?.allSearchTitles.orEmpty(),
-                    anilistId = state.entry?.meta?.anilistId ?: 0,
-                    malId = state.entry?.meta?.malId ?: 0
-                )
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                com.movime.hub.data.anime.AnimeEpisodeStreamResolution(
-                    streams = emptyList(),
-                    fallbackExternalLinks = emptyList(),
-                    detectedAudioTracks = emptyList()
-                )
-            }
+            val isWebSeriesEntry = state.entry?.isWebSeries == true
+            val queryTitleForJs = state.cleanTitle.ifBlank { state.rawPostTitle }
+            val mergeMutex = kotlinx.coroutines.sync.Mutex()
+            var hasStartedPlayback = false
+            val jsCollectedRef = java.util.concurrent.atomic.AtomicReference<List<AnimeStream>>(emptyList())
+            val nativeResolutionRef = java.util.concurrent.atomic.AtomicReference<com.movime.hub.data.anime.AnimeEpisodeStreamResolution?>(null)
 
-            val finalStreams = if (offlineRecord != null) {
-                listOf(buildOfflineAnimeStream(offlineRecord)) + resolution.streams
-            } else {
-                resolution.streams
-            }
+            suspend fun publishStreams(
+                incomingJs: List<AnimeStream>,
+                resolution: com.movime.hub.data.anime.AnimeEpisodeStreamResolution?,
+                isFinal: Boolean
+            ) {
+                mergeMutex.lock()
+                try {
+                    val combinedRaw = buildList {
+                        if (offlineRecord != null) add(buildOfflineAnimeStream(offlineRecord))
+                        addAll(incomingJs)
+                        resolution?.streams?.let { addAll(it) }
+                    }
+                    val merged = combinedRaw.distinctBy { it.url.trimEnd('/') }
 
-            _detailState.update { st ->
-                val stickyLang = st.userPreferredAudioLanguage.trim()
-                val preferredStreamIdx = if (stickyLang.isNotBlank() && resolution.streams.isNotEmpty()) {
-                    val topLangs = resolution.streams.first().langs
-                    if (topLangs.isEmpty() || topLangs.any {
-                            it.equals(stickyLang, ignoreCase = true) ||
-                                it.contains(stickyLang, ignoreCase = true) ||
-                                stickyLang.contains(it, ignoreCase = true)
+                    if (merged.isEmpty() && !isFinal) return
+                    val currentlyPlayingUrl = _detailState.value.activeStream?.url.orEmpty()
+                    val alreadyPlayingDirect = hasStartedPlayback && currentlyPlayingUrl.isNotBlank()
+
+                    if (!isFinal && alreadyPlayingDirect) return
+                    if (merged.any { it.kind != com.movime.hub.model.AnimeStreamKind.EMBED || it.offlineDownloadId.isNotBlank() }) {
+                        hasStartedPlayback = true
+                    }
+
+                    val finalList = if (alreadyPlayingDirect) {
+                        val existingIdx = merged.indexOfFirst { it.url.trimEnd('/') == currentlyPlayingUrl.trimEnd('/') }
+                        if (existingIdx > 0) {
+                            buildList {
+                                add(merged[existingIdx])
+                                merged.forEachIndexed { idx, s -> if (idx != existingIdx) add(s) }
+                            }
+                        } else {
+                            merged
                         }
-                    ) {
-                        0
                     } else {
-                        val altIdx = resolution.streams.indexOfFirst { stream ->
-                            stream.langs.any {
+                        merged
+                    }
+
+                    _detailState.update { st ->
+                        if (alreadyPlayingDirect && !isFinal) return@update st
+                        val stickyLang = st.userPreferredAudioLanguage.trim()
+                        val preferredStreamIdx = if (alreadyPlayingDirect) {
+                            finalList.indexOfFirst {
+                                it.url.trimEnd('/') == currentlyPlayingUrl.trimEnd('/')
+                            }.coerceAtLeast(0)
+                        } else if (stickyLang.isNotBlank() && finalList.isNotEmpty()) {
+                            val startIdx = if (offlineRecord != null) 1 else 0
+                            val topLangs = finalList.getOrNull(startIdx)?.langs.orEmpty()
+                            if (topLangs.isEmpty() || topLangs.any {
+                                    it.equals(stickyLang, ignoreCase = true) ||
+                                        it.contains(stickyLang, ignoreCase = true) ||
+                                        stickyLang.contains(it, ignoreCase = true)
+                                }
+                            ) {
+                                0
+                            } else {
+                                val altIdx = finalList.indexOfFirst { stream ->
+                                    stream.langs.any {
+                                        it.equals(stickyLang, ignoreCase = true) ||
+                                            it.contains(stickyLang, ignoreCase = true) ||
+                                            stickyLang.contains(it, ignoreCase = true)
+                                    }
+                                }
+                                if (altIdx >= 0) altIdx else 0
+                            }
+                        } else {
+                            0
+                        }
+
+                        val topServer = finalList.getOrNull(preferredStreamIdx) ?: finalList.firstOrNull()
+                        val topServerLangs = topServer?.langs
+                            .orEmpty()
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                        val verifiedTracks = if (topServerLangs.size > 1) {
+                            topServerLangs
+                        } else {
+                            resolution?.detectedAudioTracks.orEmpty().ifEmpty { topServerLangs }
+                        }
+                        val preferredLang = if (stickyLang.isNotBlank()) {
+                            verifiedTracks.firstOrNull {
                                 it.equals(stickyLang, ignoreCase = true) ||
                                     it.contains(stickyLang, ignoreCase = true) ||
                                     stickyLang.contains(it, ignoreCase = true)
+                            } ?: topServerLangs.firstOrNull()
+                                ?: verifiedTracks.firstOrNull().orEmpty()
+                        } else {
+                            topServerLangs.firstOrNull()
+                                ?: verifiedTracks.firstOrNull {
+                                    it.equals(st.selectedAudioTrack, ignoreCase = true)
+                                }
+                                ?: verifiedTracks.firstOrNull().orEmpty()
+                        }
+
+                        st.copy(
+                            isResolvingStream = if (isFinal) false else finalList.isEmpty(),
+                            streams = finalList,
+                            fallbackExternalLinks = resolution?.fallbackExternalLinks ?: st.fallbackExternalLinks,
+                            activeStreamIndex = if (offlineRecord != null && !alreadyPlayingDirect) 0 else preferredStreamIdx,
+                            audioTracks = verifiedTracks.ifEmpty { st.audioTracks },
+                            selectedAudioTrack = preferredLang.ifBlank { st.selectedAudioTrack },
+                            currentPlaybackPositionMs = if (alreadyPlayingDirect) st.currentPlaybackPositionMs else initialResumeMs,
+                            savedPlaybackPositionMs = if (alreadyPlayingDirect) st.savedPlaybackPositionMs else initialResumeMs,
+                            resumePositionToken = if (!alreadyPlayingDirect && initialResumeMs > 0L) st.resumePositionToken + 1L else st.resumePositionToken,
+                            playerStatusMessage = if (finalList.isEmpty() && isFinal) {
+                                "No direct stream available for this episode."
+                            } else {
+                                ""
                             }
-                        }
-                        if (altIdx >= 0) altIdx else 0
+                        )
                     }
-                } else {
-                    0
+                } finally {
+                    mergeMutex.unlock()
+                }
+            }
+
+            kotlinx.coroutines.coroutineScope {
+                val resolverScope = this
+                val jsDeferred = async(Dispatchers.IO) {
+                    if (queryTitleForJs.isBlank()) return@async emptyList<AnimeStream>()
+                    try {
+                        com.movime.hub.data.providers.JsStreamResolver.resolveInParallel(
+                            queryTitle = queryTitleForJs,
+                            seasonNumber = seasonNum,
+                            episodeNumber = episode.epNum.coerceAtLeast(1),
+                            isMovie = state.isMovie,
+                            isWebSeries = isWebSeriesEntry,
+                            altTitles = state.entry?.allSearchTitles.orEmpty(),
+                            onFirstStreamReady = { early ->
+                                jsCollectedRef.set(early)
+                                resolverScope.launch {
+                                    publishStreams(
+                                        incomingJs = early,
+                                        resolution = nativeResolutionRef.get(),
+                                        isFinal = false
+                                    )
+                                }
+                            }
+                        )
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
                 }
 
-                val topServer = resolution.streams.getOrNull(preferredStreamIdx)
-                    ?: resolution.streams.firstOrNull()
-                val topServerLangs = topServer?.langs
-                    .orEmpty()
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                val verifiedTracks = if (topServerLangs.size > 1) {
-                    topServerLangs
-                } else {
-                    resolution.detectedAudioTracks.ifEmpty { topServerLangs }
-                }
-                val preferredLang = if (stickyLang.isNotBlank()) {
-                    verifiedTracks.firstOrNull {
-                        it.equals(stickyLang, ignoreCase = true) ||
-                            it.contains(stickyLang, ignoreCase = true) ||
-                            stickyLang.contains(it, ignoreCase = true)
-                    } ?: topServerLangs.firstOrNull()
-                        ?: verifiedTracks.firstOrNull().orEmpty()
-                } else {
-                    topServerLangs.firstOrNull()
-                        ?: verifiedTracks.firstOrNull {
-                            it.equals(st.selectedAudioTrack, ignoreCase = true)
-                        }
-                        ?: verifiedTracks.firstOrNull().orEmpty()
+                val nativeDeferred = async(Dispatchers.IO) {
+                    try {
+                        repository.resolveEpisodeStreams(
+                            episode = episode,
+                            activeRawPostTitle = state.rawPostTitle,
+                            cleanTitle = state.cleanTitle,
+                            seasonNumber = seasonNum,
+                            isMovie = state.isMovie,
+                            altTitles = state.entry?.allSearchTitles.orEmpty(),
+                            anilistId = state.entry?.meta?.anilistId ?: 0,
+                            malId = state.entry?.meta?.malId ?: 0
+                        )
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        com.movime.hub.data.anime.AnimeEpisodeStreamResolution(
+                            streams = emptyList(),
+                            fallbackExternalLinks = emptyList(),
+                            detectedAudioTracks = emptyList()
+                        )
+                    }
                 }
 
-                st.copy(
-                    isResolvingStream = false,
-                    streams = finalStreams,
-                    fallbackExternalLinks = resolution.fallbackExternalLinks,
-                    activeStreamIndex = if (offlineRecord != null) 0 else preferredStreamIdx,
-                    audioTracks = verifiedTracks,
-                    selectedAudioTrack = preferredLang,
-                    currentPlaybackPositionMs = initialResumeMs,
-                    savedPlaybackPositionMs = initialResumeMs,
-                    resumePositionToken = if (initialResumeMs > 0L) st.resumePositionToken + 1L else st.resumePositionToken,
-                    playerStatusMessage = if (finalStreams.isEmpty()) {
-                        "No direct stream available for this episode."
-                    } else {
-                        ""
-                    }
+                val resNative = nativeDeferred.await()
+                nativeResolutionRef.set(resNative)
+                if (resNative.streams.any { it.kind != com.movime.hub.model.AnimeStreamKind.EMBED }) {
+                    publishStreams(
+                        incomingJs = jsCollectedRef.get(),
+                        resolution = resNative,
+                        isFinal = false
+                    )
+                }
+
+                val resJs = jsDeferred.await()
+                jsCollectedRef.set(resJs)
+
+                publishStreams(
+                    incomingJs = resJs,
+                    resolution = resNative,
+                    isFinal = true
                 )
             }
             flushActiveWatchHistory(forceSync = true)

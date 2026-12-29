@@ -20,6 +20,7 @@ class MovimeHubApp : Application(), ImageLoaderFactory {
         appContext = applicationContext
         val settings = AppSettingsRepository.getInstance(applicationContext).settings.value
         AnimeStreamResolver.setDohEnabled(settings.useDohIpv4)
+        com.movime.hub.data.providers.JsProviderManager.getInstance(applicationContext).startSilentSync()
     }
 
     override fun newImageLoader(): ImageLoader {

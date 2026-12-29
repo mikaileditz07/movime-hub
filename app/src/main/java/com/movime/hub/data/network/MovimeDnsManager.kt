@@ -165,7 +165,7 @@ object MovimeDnsManager {
                 when (mode) {
                     DohMode.CLOUDFLARE -> DnsOverHttps.Builder()
                         .client(bootstrapClient)
-                        .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
+                        .url("https://1.1.1.1/dns-query".toHttpUrl())
                         .bootstrapDnsHosts(
                             InetAddress.getByName("1.1.1.1"),
                             InetAddress.getByName("1.0.0.1")

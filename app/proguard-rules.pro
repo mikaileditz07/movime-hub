@@ -1,4 +1,6 @@
 -keep class com.movime.hub.model.** { *; }
 -keep class com.movime.hub.data.** { *; }
+-keep class com.dokar.quickjs.** { *; }
+-dontwarn com.dokar.quickjs.**
 -dontwarn org.jsoup.**
 -dontwarn okhttp3.**

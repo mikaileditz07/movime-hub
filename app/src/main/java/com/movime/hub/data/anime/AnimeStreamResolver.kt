@@ -35,7 +35,8 @@ data class SniffedVideoStream(
     val offlineDownloadId: String = "",
     val qualityVariants: List<com.movime.hub.model.AnimeStreamQualityVariant> = emptyList(),
     val audioTrackUrl: String = "",
-    val audioTrackMap: Map<String, String> = emptyMap()
+    val audioTrackMap: Map<String, String> = emptyMap(),
+    val subtitles: List<com.movime.hub.model.AnimeSubtitleTrack> = emptyList()
 )
 
 data class RareResolvedMedia(
@@ -215,15 +216,18 @@ object AnimeStreamResolver {
     }
 
     /**
-     * Shared high-speed IPv4-only OkHttpClient with safe mobile timeouts (connectTimeout = 6s, readTimeout = 8s)
-     * used across all scrapers, stream resolvers, and metadata services.
+     * Shared high-speed IPv4-only OkHttpClient with tight mobile timeouts
+     * (connect = 5s, read = 8s, write = 5s), HTTP/2 multiplexing, connection pooling,
+     * and Cloudflare DoH-first DNS (https://1.1.1.1/dns-query).
      */
     val ipv4HttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(ipv4Dns)
-            .connectTimeout(6, TimeUnit.SECONDS)
+            .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
+            .connectionPool(okhttp3.ConnectionPool(16, 2, TimeUnit.MINUTES))
+            .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
-            .writeTimeout(6, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)

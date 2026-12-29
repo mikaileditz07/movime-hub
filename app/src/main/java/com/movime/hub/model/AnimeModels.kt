@@ -243,6 +243,13 @@ enum class AnimeStreamKind {
     EMBED
 }
 
+data class AnimeSubtitleTrack(
+    val url: String,
+    val label: String = "English",
+    val language: String = "en",
+    val mimeType: String = ""
+)
+
 data class AnimeStreamQualityVariant(
     val label: String,
     val url: String,
@@ -267,7 +274,8 @@ data class AnimeStream(
     val backupEmbedUrls: List<String> = emptyList(),
     val offlineDownloadId: String = "",
     val qualityLabel: String = "",
-    val qualityVariants: List<AnimeStreamQualityVariant> = emptyList()
+    val qualityVariants: List<AnimeStreamQualityVariant> = emptyList(),
+    val subtitles: List<AnimeSubtitleTrack> = emptyList()
 ) {
     val displayLabel: String
         get() = displayLabel(0)

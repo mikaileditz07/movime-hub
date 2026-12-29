@@ -1001,12 +1001,33 @@ private fun LumiNativeProVideoPlayer(
                     lowerUrl.contains("/manifest")
                 )
 
+            val subtitleConfigs = stream.subtitles
+                .filter { isSafeHttpUrl(it.url) }
+                .map { sub ->
+                    val subLower = sub.url.lowercase(Locale.US)
+                    val mime = sub.mimeType.ifBlank {
+                        when {
+                            subLower.contains(".srt") -> androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
+                            subLower.contains(".ass") || subLower.contains(".ssa") -> androidx.media3.common.MimeTypes.TEXT_SSA
+                            else -> androidx.media3.common.MimeTypes.TEXT_VTT
+                        }
+                    }
+                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                        .setMimeType(mime)
+                        .setLanguage(sub.language.ifBlank { "en" })
+                        .setLabel(sub.label.ifBlank { "English" })
+                        .build()
+                }
+
             mediaItem = MediaItem.Builder()
                 .setUri(Uri.parse(activePlayUrl))
                 .apply {
                     when {
                         isDashUrl -> setMimeType(androidx.media3.common.MimeTypes.APPLICATION_MPD)
                         isHlsUrl -> setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                    }
+                    if (subtitleConfigs.isNotEmpty()) {
+                        setSubtitleConfigurations(subtitleConfigs)
                     }
                 }
                 .build()
