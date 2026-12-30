@@ -121,12 +121,12 @@ fun AnimeHubScreen(
     val downloadController = remember(context) { AnimeDownloadController.getInstance(context) }
     val activeDownloadCount by downloadController.activeDownloadCount.collectAsStateWithLifecycle()
     val providerManager = remember(context) { com.movime.hub.data.providers.JsProviderManager.getInstance(context) }
-    var showAddProvidersDialog by remember { mutableStateOf(!providerManager.isSetupCompleted()) }
+    var showAddProvidersDialog by remember { androidx.compose.runtime.mutableStateOf(!providerManager.isSetupCompleted()) }
     if (showAddProvidersDialog) {
         com.movime.hub.ui.settings.AddProvidersWelcomeDialog(
             onComplete = {
                 showAddProvidersDialog = false
-                animeViewModel.loadHome(isRefresh = true)
+                animeViewModel.loadHomeFeed(isRefresh = true)
             },
             onDismiss = { showAddProvidersDialog = false }
         )
