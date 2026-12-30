@@ -879,7 +879,7 @@ class AnimeHubRepository(
 
         // Auto-updating Hero Banner directly from MovieBox + AnimeSky live home feeds (no Gist needed!)
         val resolvedHeroesDeferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(5500L) {
+            withTimeoutOrNull(9000L) {
                 val mbHomeDef = async {
                     JsCatalogBridge.getHomeItems(JsCatalogBridge.MOVIEBOX_ID, page = 1)
                 }
@@ -927,7 +927,7 @@ class AnimeHubRepository(
         // Resolve ALL category sections concurrently (hits prewarmed memory cache in 0ms for all curated titles!)
         val allCatsDeferred = activeCats.mapIndexed { idx, cat ->
             async {
-                withTimeoutOrNull(6500L) {
+                withTimeoutOrNull(14_000L) {
                     resolveCategorySection(cat, maxItems = 8, categoryIndex = idx)
                 }
             }
@@ -1417,25 +1417,41 @@ class AnimeHubRepository(
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@withContext emptyList()
 
-        // Step 1: Fast MovieBox-first search (parallel with anime catalog merger for broad anime coverage)
+        // Step 1: Fast MovieBox + AnimeSky + Anime + Cinemeta parallel search so search never returns empty!
         val movieBoxSearchDeferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(10_000L) {
+            withTimeoutOrNull(9_000L) {
                 JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, trimmed)
             }.orEmpty()
         }
         val animeSkySearchDeferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(7_500L) {
+            withTimeoutOrNull(7_000L) {
                 JsCatalogBridge.searchCatalogItems(JsCatalogBridge.ANIMESKY_ID, trimmed)
             }.orEmpty()
         }
         val animeSearchDeferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(7_500L) {
+            withTimeoutOrNull(7_000L) {
                 unifiedMerger.searchUnified(trimmed)
+            }.orEmpty()
+        }
+        val cinemetaSearchDeferred = async(Dispatchers.IO) {
+            withTimeoutOrNull(5_000L) {
+                com.movime.hub.data.metadata.CinemetaMovieHelper.searchQuickList(trimmed, limit = 8)
             }.orEmpty()
         }
         val movieBoxItems = movieBoxSearchDeferred.await()
         val animeSkyItems = animeSkySearchDeferred.await()
         val animeItems = animeSearchDeferred.await()
+        val cinemetaItems = cinemetaSearchDeferred.await().map { cm ->
+            AnimeSaltItem(
+                id = cm.imdbId,
+                title = cm.title,
+                imageUrl = cm.poster,
+                url = "",
+                type = if (cm.isMovie) "MOVIE" else "SERIES",
+                year = cm.year,
+                availableLanguages = emptyList()
+            )
+        }
 
         val combinedItems = buildList {
             val scoredMovieBox = movieBoxItems.map { item ->
@@ -1450,7 +1466,18 @@ class AnimeHubRepository(
                 val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title)
                 Triple(item, "ANIME", s)
             }
-            addAll((scoredMovieBox + scoredAnimeSky + scoredAnime).sortedByDescending { it.third }.map { it.first to it.second })
+            val scoredCinemeta = if (movieBoxItems.isEmpty() && animeSkyItems.isEmpty()) {
+                cinemetaItems.map { item ->
+                    val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 5
+                    Triple(item, JsCatalogBridge.MOVIEBOX_SOURCE_NAME, s)
+                }
+            } else emptyList()
+            addAll(
+                (scoredMovieBox + scoredAnimeSky + scoredAnime + scoredCinemeta)
+                    .sortedByDescending { it.third }
+                    .distinctBy { getAnimeFranchiseKey(it.first.title) + "|" + it.first.type }
+                    .map { it.first to it.second }
+            )
         }
 
         // Step 2: Build cards immediately using scraper sitePoster first, falling back to verified AniList poster

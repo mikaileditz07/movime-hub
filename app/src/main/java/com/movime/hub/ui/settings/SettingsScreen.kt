@@ -92,6 +92,11 @@ fun SettingsScreen(
     val settings by settingsRepo.settings.collectAsStateWithLifecycle()
     var storageUsageBytes by remember { mutableLongStateOf(downloadController.getOfflineStorageUsageBytes()) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
+    var showProviderHealthSheet by remember { mutableStateOf(false) }
+    val providerManager = remember(context) { com.movime.hub.data.providers.JsProviderManager.getInstance(context) }
+    if (showProviderHealthSheet) {
+        ProviderHealthBottomSheet(onDismiss = { showProviderHealthSheet = false })
+    }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -152,6 +157,39 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxSize()
         ) {
+            // Hidden-Source Streaming Providers Health & Sync
+            item {
+                val readyCount = remember(showProviderHealthSheet) {
+                    providerManager.getProviderSummaries().count { it.isReady }
+                }
+                SettingsGlassSection(title = "Streaming Providers") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = if (readyCount > 0) "$readyCount Engines Active" else "Not Set Up",
+                                color = AnimeTextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Check provider status, test speed, or refresh",
+                                color = AnimeTextSecondary,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        SettingsOptionChip(
+                            label = if (readyCount > 0) "Check Health" else "Add",
+                            selected = true,
+                            onClick = { showProviderHealthSheet = true }
+                        )
+                    }
+                }
+            }
+
             // Playback & Language
             item {
                 SettingsGlassSection(title = "Playback & Audio") {

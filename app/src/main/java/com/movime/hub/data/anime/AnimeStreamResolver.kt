@@ -233,7 +233,12 @@ object AnimeStreamResolver {
      * and Cloudflare DoH-first DNS (https://1.1.1.1/dns-query).
      */
     val ipv4HttpClient: OkHttpClient by lazy {
+        val fastDispatcher = okhttp3.Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 20
+        }
         OkHttpClient.Builder()
+            .dispatcher(fastDispatcher)
             .dns(ipv4Dns)
             .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
             .connectionPool(okhttp3.ConnectionPool(16, 2, TimeUnit.MINUTES))

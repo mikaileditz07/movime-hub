@@ -120,6 +120,17 @@ fun AnimeHubScreen(
     val focusManager = LocalFocusManager.current
     val downloadController = remember(context) { AnimeDownloadController.getInstance(context) }
     val activeDownloadCount by downloadController.activeDownloadCount.collectAsStateWithLifecycle()
+    val providerManager = remember(context) { com.movime.hub.data.providers.JsProviderManager.getInstance(context) }
+    var showAddProvidersDialog by remember { mutableStateOf(!providerManager.isSetupCompleted()) }
+    if (showAddProvidersDialog) {
+        com.movime.hub.ui.settings.AddProvidersWelcomeDialog(
+            onComplete = {
+                showAddProvidersDialog = false
+                animeViewModel.loadHome(isRefresh = true)
+            },
+            onDismiss = { showAddProvidersDialog = false }
+        )
+    }
     val uiState by animeViewModel.uiState.collectAsStateWithLifecycle()
     val homeListState = rememberLazyListState()
     val gridListState = rememberLazyGridState()

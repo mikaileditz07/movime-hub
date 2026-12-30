@@ -96,6 +96,80 @@ class JsProviderManager private constructor(context: Context) {
         }
     }
 
+    data class ProviderSummary(
+        val id: String,
+        val name: String,
+        val version: String,
+        val type: String,
+        val isReady: Boolean
+    )
+
+    data class ProviderHealthResult(
+        val ok: Boolean,
+        val elapsedMs: Long,
+        val itemCount: Int,
+        val message: String
+    )
+
+    private val prefs = context.applicationContext.getSharedPreferences("movime_engine_prefs", Context.MODE_PRIVATE)
+
+    fun isSetupCompleted(): Boolean {
+        if (prefs.getBoolean("providers_setup_done", false)) return true
+        return manifest?.providers.orEmpty().isNotEmpty() && scriptsById.isNotEmpty()
+    }
+
+    fun markSetupCompleted() {
+        prefs.edit().putBoolean("providers_setup_done", true).apply()
+    }
+
+    fun getProviderSummaries(): List<ProviderSummary> {
+        val currentManifest = manifest ?: return emptyList()
+        return currentManifest.providers
+            .filter { !it.nsfw }
+            .map { entry ->
+                val diskFile = File(cacheDir, scriptFileName(entry.id))
+                val ready = scriptsById.containsKey(entry.id) || (diskFile.exists() && diskFile.length() > 64L)
+                ProviderSummary(
+                    id = entry.id,
+                    name = entry.name,
+                    version = entry.version.ifBlank { "1.0" },
+                    type = entry.type.trim().lowercase(Locale.US),
+                    isReady = ready
+                )
+            }
+    }
+
+    suspend fun testProviderHealth(providerId: String): ProviderHealthResult = withContext(Dispatchers.IO) {
+        val loaded = getActiveProviders(null).firstOrNull { it.entry.id.equals(providerId, ignoreCase = true) }
+            ?: return@withContext ProviderHealthResult(
+                ok = false,
+                elapsedMs = 0L,
+                itemCount = 0,
+                message = "Not synced yet"
+            )
+        val probeQuery = if (loaded.entry.type.equals("anime", ignoreCase = true)) "Naruto" else "Inception"
+        val startMs = System.currentTimeMillis()
+        val items = runCatching {
+            JsCatalogBridge.searchCatalogItems(loaded.entry.id, probeQuery, page = 1)
+        }.getOrDefault(emptyList())
+        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        if (items.isNotEmpty()) {
+            ProviderHealthResult(
+                ok = true,
+                elapsedMs = elapsed,
+                itemCount = items.size,
+                message = "Healthy · ${items.size} results"
+            )
+        } else {
+            ProviderHealthResult(
+                ok = false,
+                elapsedMs = elapsed,
+                itemCount = 0,
+                message = "No response"
+            )
+        }
+    }
+
     /**
      * Returns all ready-to-execute providers from memory/disk cache.
      * Optionally filters by content type ("anime" or "movie").

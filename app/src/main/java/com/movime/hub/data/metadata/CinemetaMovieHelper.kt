@@ -43,42 +43,111 @@ object CinemetaMovieHelper {
         val cacheKey = "$primaryType|${clean.lowercase()}"
         cache[cacheKey]?.let { return@withContext it }
 
-        val imdbId = searchImdbId(primaryType, clean, yearHint)
-            ?: searchImdbId(if (isMovie) "series" else "movie", clean, yearHint)
+        val hit = searchImdbHit(primaryType, clean, yearHint)
+            ?: searchImdbHit(if (isMovie) "series" else "movie", clean, yearHint)
             ?: return@withContext null
 
-        val info = fetchMetaById(primaryType, imdbId)
-            ?: fetchMetaById(if (isMovie) "series" else "movie", imdbId)
-            ?: return@withContext null
+        val info = fetchMetaById(hit.type, hit.imdbId)
+            ?: fetchMetaById(if (hit.type == "movie") "series" else "movie", hit.imdbId)
+            ?: CinemetaMovieInfo(
+                imdbId = hit.imdbId,
+                year = hit.year,
+                poster = hit.poster,
+                background = hit.background
+            )
 
-        cache[cacheKey] = info
-        info
+        val merged = info.copy(
+            poster = info.poster.ifBlank { hit.poster },
+            background = info.background.ifBlank { hit.background }.ifBlank { hit.poster },
+            year = info.year.ifBlank { hit.year }
+        )
+        cache[cacheKey] = merged
+        merged
     }
 
-    private fun searchImdbId(type: String, cleanTitle: String, yearHint: String): String? {
+    data class CinemetaQuickItem(
+        val imdbId: String,
+        val title: String,
+        val year: String,
+        val poster: String,
+        val background: String,
+        val isMovie: Boolean
+    )
+
+    suspend fun searchQuickList(query: String, limit: Int = 8): List<CinemetaQuickItem> =
+        withContext(Dispatchers.IO) {
+            val clean = query.trim()
+            if (clean.length < 2) return@withContext emptyList()
+            val enc = URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
+            val out = mutableListOf<CinemetaQuickItem>()
+            for (type in listOf("movie", "series")) {
+                runCatching {
+                    val req = Request.Builder()
+                        .url("$BASE/catalog/$type/top/search=$enc.json")
+                        .get()
+                        .build()
+                    AnimeStreamResolver.ipv4HttpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use
+                        val body = resp.body?.string().orEmpty()
+                        if (!body.trimStart().startsWith("{")) return@use
+                        val metas = JSONObject(body).optJSONArray("metas") ?: return@use
+                        for (i in 0 until minOf(metas.length(), limit)) {
+                            val m = metas.optJSONObject(i) ?: continue
+                            val id = m.optString("id", "").trim()
+                            val name = m.optString("name", "").trim()
+                            if (id.isBlank() || name.isBlank()) continue
+                            out.add(
+                                CinemetaQuickItem(
+                                    imdbId = id,
+                                    title = name,
+                                    year = m.optString("releaseInfo", "").filter { it.isDigit() }.take(4),
+                                    poster = m.optString("poster", "").trim(),
+                                    background = m.optString("background", "").trim(),
+                                    isMovie = type == "movie"
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            out.distinctBy { it.imdbId }.take(limit * 2)
+        }
+
+    private data class SearchHit(
+        val imdbId: String,
+        val type: String,
+        val year: String,
+        val poster: String,
+        val background: String
+    )
+
+    private fun searchImdbHit(type: String, cleanTitle: String, yearHint: String): SearchHit? {
         return runCatching {
-            val enc = URLEncoder.encode(cleanTitle, "UTF-8")
+            val enc = URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")
             val req = Request.Builder()
                 .url("$BASE/catalog/$type/top/search=$enc.json")
                 .get()
                 .build()
-            AnimeStreamResolver.ipv4ProbeHttpClient.newCall(req).execute().use { resp ->
+            AnimeStreamResolver.ipv4HttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val body = resp.body?.string().orEmpty()
                 if (!body.trimStart().startsWith("{")) return null
                 val metas = JSONObject(body).optJSONArray("metas") ?: return null
-                var fallbackId: String? = null
+                var fallbackHit: SearchHit? = null
                 for (i in 0 until metas.length()) {
                     val m = metas.optJSONObject(i) ?: continue
                     val id = m.optString("id", "").trim()
                     if (!id.startsWith("tt")) continue
-                    if (fallbackId == null) fallbackId = id
                     val yr = m.optString("releaseInfo", "").take(4)
+                    val poster = m.optString("poster", "").trim()
+                    val bg = m.optString("background", "").trim()
+                    val hit = SearchHit(id, type, yr, poster, bg)
+                    if (fallbackHit == null) fallbackHit = hit
                     if (yearHint.isNotBlank() && yr == yearHint.take(4)) {
-                        return id
+                        return hit
                     }
                 }
-                fallbackId
+                fallbackHit
             }
         }.getOrNull()
     }
@@ -89,7 +158,7 @@ object CinemetaMovieHelper {
                 .url("$BASE/meta/$type/$imdbId.json")
                 .get()
                 .build()
-            AnimeStreamResolver.ipv4ProbeHttpClient.newCall(req).execute().use { resp ->
+            AnimeStreamResolver.ipv4HttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val body = resp.body?.string().orEmpty()
                 if (!body.trimStart().startsWith("{")) return null
