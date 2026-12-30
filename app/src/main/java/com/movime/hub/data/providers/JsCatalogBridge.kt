@@ -204,6 +204,44 @@ object JsCatalogBridge {
         }.getOrDefault(emptyList())
     }
 
+    suspend fun getHomeItems(
+        providerId: String = MOVIEBOX_ID,
+        page: Int = 1
+    ): List<AnimeSaltItem> = withContext(Dispatchers.IO) {
+        val loaded = getLoadedProvider(providerId) ?: return@withContext emptyList()
+        val actionJs = """
+            if (typeof __p.getHome !== "function") return "[]";
+            const hRes = await __p.getHome($page);
+            const collected = [];
+            if (hRes && Array.isArray(hRes.sections)) {
+              for (let i = 0; i < hRes.sections.length; i++) {
+                const sec = hRes.sections[i];
+                if (sec && Array.isArray(sec.items)) {
+                  for (let j = 0; j < sec.items.length; j++) collected.push(sec.items[j]);
+                }
+              }
+            } else if (hRes && Array.isArray(hRes.items)) {
+              for (let i = 0; i < hRes.items.length; i++) collected.push(hRes.items[i]);
+            } else if (Array.isArray(hRes)) {
+              for (let i = 0; i < hRes.length; i++) collected.push(hRes[i]);
+            }
+            return JSON.stringify(collected.slice(0, 24));
+        """.trimIndent()
+
+        val rawJson = runCatching {
+            withTimeoutOrNull(9_000L) {
+                JsProviderRuntime.evaluateProviderAction(
+                    loaded = loaded,
+                    baseUrlOverride = loaded.baseUrl,
+                    actionJs = actionJs,
+                    defaultReturn = "[]"
+                )
+            }
+        }.getOrNull().orEmpty()
+
+        parseSearchItems(loaded.entry.id, rawJson)
+    }
+
     private fun parseSearchItems(providerId: String, rawJson: String): List<AnimeSaltItem> {
         val arr = runCatching { JSONArray(rawJson) }.getOrNull() ?: return emptyList()
         val out = ArrayList<AnimeSaltItem>(arr.length())
@@ -214,7 +252,11 @@ object JsCatalogBridge {
             val rawTitle = obj.optString("title", obj.optString("name", "")).trim()
             if (rawTitle.isBlank()) continue
             val cleanTitle = cleanAnimeTitle(rawTitle).ifBlank { rawTitle }
-            val poster = obj.optString("poster", obj.optString("image", obj.optString("cover", ""))).trim()
+            val poster = obj.optString("posterUrl")
+                .ifBlank { obj.optString("poster") }
+                .ifBlank { obj.optString("image") }
+                .ifBlank { obj.optString("cover") }
+                .trim()
             val rawType = obj.optString("type", "").trim().lowercase(Locale.US)
             val mappedType = if (rawType == "movie") "MOVIE" else "SERIES"
             val year = obj.optString("year", "").filter { it.isDigit() }.take(4)
@@ -246,8 +288,15 @@ object JsCatalogBridge {
 
         val rawTitle = itemObj.optString("title", itemObj.optString("name", "")).trim()
         val title = cleanAnimeTitle(rawTitle).ifBlank { rawTitle.ifBlank { "Untitled" } }
-        val poster = itemObj.optString("poster", itemObj.optString("image", itemObj.optString("cover", ""))).trim()
-        val synopsis = itemObj.optString("description", itemObj.optString("synopsis", itemObj.optString("overview", ""))).trim()
+        val poster = itemObj.optString("posterUrl")
+            .ifBlank { itemObj.optString("poster") }
+            .ifBlank { itemObj.optString("image") }
+            .ifBlank { itemObj.optString("cover") }
+            .trim()
+        val synopsis = itemObj.optString("synopsis")
+            .ifBlank { itemObj.optString("description") }
+            .ifBlank { itemObj.optString("overview") }
+            .trim()
         val year = itemObj.optString("year", "").filter { it.isDigit() }.take(4)
         val duration = itemObj.optString("duration", "").trim()
         val rawType = itemObj.optString("type", "").trim().lowercase(Locale.US)
@@ -268,11 +317,15 @@ object JsCatalogBridge {
             val ep = epArr.optJSONObject(i) ?: continue
             val epRawUrl = ep.optString("url").trim()
             if (epRawUrl.isBlank()) continue
-            val seNum = ep.optInt("seasonNumber", ep.optInt("season", 1)).coerceAtLeast(1)
+            val seNum = ep.optInt("season", ep.optInt("seasonNumber", 1)).coerceAtLeast(1)
             val epNum = ep.optInt("number", ep.optInt("ep", ep.optInt("episode", i + 1))).coerceAtLeast(1)
             val epTitle = ep.optString("title", ep.optString("name", "Episode $epNum")).trim()
                 .ifBlank { "Episode $epNum" }
-            val epImg = ep.optString("thumbnail", ep.optString("image", poster)).trim().ifBlank { poster }
+            val epImg = ep.optString("thumbnailUrl")
+                .ifBlank { ep.optString("thumbnail") }
+                .ifBlank { ep.optString("image") }
+                .ifBlank { poster }
+                .trim()
             episodes.add(
                 AnimeSaltEpisode(
                     number = epNum.toString(),
@@ -286,11 +339,12 @@ object JsCatalogBridge {
 
         val isMovie = rawType == "movie" && episodes.size <= 1
         if (episodes.isEmpty()) {
+            val itemPlayUrl = itemObj.optString("url").trim().ifBlank { rawItemUrl }
             episodes.add(
                 AnimeSaltEpisode(
                     number = "1",
                     title = if (isMovie) "Full Movie" else "Episode 1",
-                    url = encodeJsUrl(providerId, rawItemUrl),
+                    url = encodeJsUrl(providerId, itemPlayUrl),
                     imageUrl = poster,
                     seasonNumber = 1
                 )

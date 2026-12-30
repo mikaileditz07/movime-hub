@@ -307,13 +307,8 @@ class AnimeHubRepository(
             }
         }
 
-        val (heroes, sections) = extractGistSectionsAndHeroes(remoteLayoutJson)
+        // Gist catalog sync is turned OFF — Gist is ONLY used for app updateInfo (offline HTML admin panel).
         val updateInfo = extractUpdateInfo(remoteLayoutJson)
-        val status = if (isSyncedWithAdminGist) {
-            AnimeSyncStatus.SYNCED_ADMIN_GIST
-        } else {
-            AnimeSyncStatus.DIRECT_ANILIST
-        }
 
         AnimeRemoteConfigResult(
             baseUrl = resolvedBase,
@@ -321,10 +316,10 @@ class AnimeHubRepository(
             watchAnimeWorldBaseUrl = resolvedWatchWorldBase,
             hiAnimeBaseUrl = resolvedHiAnimeBase,
             hdHub4uBaseUrl = resolvedHdHubBase,
-            syncStatus = status,
+            syncStatus = AnimeSyncStatus.DIRECT_ANILIST,
             updateInfo = updateInfo,
-            gistHeroes = heroes,
-            gistSections = sections
+            gistHeroes = emptyList(),
+            gistSections = emptyList()
         )
     }
 
@@ -880,17 +875,52 @@ class AnimeHubRepository(
         val config = configDeferred.await()
         prewarmDeferred.await()
 
-        val activeCats = if (config.gistSections.isNotEmpty()) {
-            config.gistSections
-        } else {
-            DefaultAnimeCategories.sections
-        }
+        val activeCats = DefaultAnimeCategories.sections
 
-        val resolvedHeroesDeferred = async {
-            withTimeoutOrNull(9500L) {
-                config.gistHeroes.take(8).map { rawHero ->
-                    async { resolveGistEntryToPlayable(rawHero, fallbackRatio = "16:9", fallbackFocusX = 50) }
-                }.awaitAll().filterNotNull()
+        // Auto-updating Hero Banner directly from MovieBox + AnimeSky live home feeds (no Gist needed!)
+        val resolvedHeroesDeferred = async(Dispatchers.IO) {
+            withTimeoutOrNull(8500L) {
+                val mbHomeDef = async {
+                    JsCatalogBridge.getHomeItems(JsCatalogBridge.MOVIEBOX_ID, page = 1)
+                }
+                val skyHomeDef = async {
+                    JsCatalogBridge.getHomeItems(JsCatalogBridge.ANIMESKY_ID, page = 1)
+                }
+                val mbLive = mbHomeDef.await().filter { it.imageUrl.isNotBlank() }.take(4)
+                val skyLive = skyHomeDef.await().filter { it.imageUrl.isNotBlank() }.take(4)
+                val interleaved = buildList {
+                    val maxLen = maxOf(mbLive.size, skyLive.size)
+                    for (i in 0 until maxLen) {
+                        if (i < mbLive.size) add(mbLive[i] to JsCatalogBridge.MOVIEBOX_SOURCE_NAME)
+                        if (i < skyLive.size) add(skyLive[i] to JsCatalogBridge.ANIMESKY_SOURCE_NAME)
+                    }
+                }.distinctBy { getAnimeFranchiseKey(it.first.title) }.take(6)
+
+                interleaved.map { (rawItem, srcName) ->
+                    val isMovie = rawItem.type.equals("MOVIE", ignoreCase = true)
+                    val clean = com.movime.hub.model.cleanAnimeTitle(rawItem.title).ifBlank { rawItem.title }
+                    EnrichedAnimeEntry(
+                        item = AnimeCatalogItem(
+                            id = rawItem.id,
+                            rawTitle = clean,
+                            url = rawItem.url,
+                            sitePoster = rawItem.imageUrl,
+                            overridePoster = rawItem.imageUrl,
+                            overrideBackdrop = rawItem.imageUrl,
+                            isMovieHint = isMovie,
+                            isSeriesHint = !isMovie,
+                            sourceName = srcName,
+                            aspectRatio = "16:9"
+                        ),
+                        meta = AnimeMeta(
+                            format = if (isMovie) "MOVIE" else "SERIES",
+                            year = rawItem.year
+                        ),
+                        posterUrl = rawItem.imageUrl,
+                        backdropUrl = rawItem.imageUrl,
+                        displayCleanName = true
+                    )
+                }
             }.orEmpty()
         }
 

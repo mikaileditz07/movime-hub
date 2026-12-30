@@ -13,7 +13,10 @@ import com.movime.hub.model.AnimeSubtitleTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -36,9 +39,11 @@ import java.util.concurrent.TimeUnit
 /**
  * Embedded QuickJS execution engine modeled after GalxPlay's QuickJsProviderRuntime + GalxHostBridge.
  * Runs off the main thread (`Dispatchers.IO`) with:
+ *  - Serialized runtimeMutex (matching GalxPlay) to prevent native QuickJS memory races
  *  - Cancellable OkHttp calls + HTTP/1.1 fallback on HTTP 103 / PROTOCOL_ERROR / stream reset
  *  - 5 MB UTF-8 streaming body reader
  *  - Lowercase merged response headers (preserving multi-value `set-cookie`)
+ *  - Preserves provider-specified Accept header (fixes MovieBox JSON API responses)
  *  - Full host bridge (`httpGet`, `httpPost`, `htmlSelect`, `base64Decode/Encode`, `resolveUrl`, `kvStore`, `console`)
  *  - Automatic `BASE_URL_OVERRIDE` + `module.exports` + `__p.meta.baseUrl` support
  */
@@ -47,6 +52,7 @@ object JsProviderRuntime {
     private const val MAX_MEMORY_BYTES = 48L * 1024L * 1024L
     private const val MAX_STACK_BYTES = 1L * 1024L * 1024L
     private const val MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+    private val runtimeMutex = Mutex()
 
     // Per-provider in-memory KV store (caches MovieBox crypto sessions & tokens across calls)
     private val kvStorage = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
@@ -305,7 +311,9 @@ object JsProviderRuntime {
             }
         """.trimIndent()
 
-        val evalOut = quickJs(Dispatchers.IO) {
+        val evalOut = runtimeMutex.withLock {
+            withTimeout(14_000L) {
+                quickJs(Dispatchers.IO) {
             memoryLimit = MAX_MEMORY_BYTES
             maxStackSize = MAX_STACK_BYTES
 
@@ -390,6 +398,8 @@ object JsProviderRuntime {
             }
 
             evaluate<Any?>(runnerScript)
+                }
+            }
         }
 
         if (!capturedError.isNullOrBlank()) {
@@ -431,6 +441,7 @@ object JsProviderRuntime {
             val reqBuilder = Request.Builder().url(url)
             var contentType: String? = null
             var hasUa = false
+            var hasAccept = false
 
             if (headersJson.isNotBlank()) {
                 val hdrObj = runCatching { JSONObject(headersJson) }.getOrNull()
@@ -441,6 +452,7 @@ object JsProviderRuntime {
                         val v = hdrObj.optString(k, "")
                         if (k.isBlank() || v.isBlank() || k.equals("Host", ignoreCase = true)) continue
                         if (k.equals("User-Agent", ignoreCase = true)) hasUa = true
+                        if (k.equals("Accept", ignoreCase = true)) hasAccept = true
                         if (k.equals("Content-Type", ignoreCase = true)) contentType = v
                         reqBuilder.header(k, v)
                     }
@@ -449,7 +461,9 @@ object JsProviderRuntime {
             if (!hasUa) {
                 reqBuilder.header("User-Agent", AnimeStreamResolver.MOBILE_USER_AGENT)
             }
-            reqBuilder.header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+            if (!hasAccept) {
+                reqBuilder.header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+            }
 
             if (method == "POST") {
                 val mediaType = (contentType ?: "application/x-www-form-urlencoded; charset=UTF-8")
@@ -589,11 +603,17 @@ object JsProviderRuntime {
             if (!seen.add(url)) continue
 
             val lowerUrl = url.lowercase(Locale.US)
+            val rawQualityLower = obj.optString("quality").lowercase(Locale.US)
             val isDirectVideo = lowerUrl.contains(".m3u8") ||
                 lowerUrl.contains(".mp4") ||
                 lowerUrl.contains(".mkv") ||
                 lowerUrl.contains(".webm") ||
                 lowerUrl.contains(".mpd") ||
+                lowerUrl.contains("/hls/") ||
+                lowerUrl.contains("/dash/") ||
+                rawQualityLower.contains("(mp4)") ||
+                rawQualityLower.contains("(hls)") ||
+                rawQualityLower.contains("(dash)") ||
                 obj.optBoolean("isHls", false) ||
                 AnimeStreamResolver.isDirectVideoStreamUrl(url)
             if (!isDirectVideo) continue

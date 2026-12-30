@@ -419,12 +419,30 @@ val DefaultTrendingSearches = listOf(
 object DefaultAnimeCategories {
     val sections: List<AnimeCategorySection> = listOf(
         AnimeCategorySection(
-            id = "trending_now",
-            title = "Trending Now",
+            id = "must_watch_movies",
+            title = "Must Watch Movies",
             cardRatio = "2:3",
             queries = listOf(
-                "Solo Leveling", "Demon Slayer", "Jujutsu Kaisen", "Dan Da Dan",
-                "Kaiju No. 8", "Chainsaw Man", "Spy x Family", "Sakamoto Days"
+                "Interstellar", "Oppenheimer", "Dune Part Two", "Inception",
+                "Pushpa 2", "Kalki 2898 AD", "The Dark Knight", "Avengers Endgame"
+            )
+        ),
+        AnimeCategorySection(
+            id = "must_watch_anime",
+            title = "Must Watch Anime",
+            cardRatio = "2:3",
+            queries = listOf(
+                "Solo Leveling", "Demon Slayer", "Jujutsu Kaisen", "Attack on Titan",
+                "Dan Da Dan", "Kaiju No. 8", "Chainsaw Man", "Death Note"
+            )
+        ),
+        AnimeCategorySection(
+            id = "peak_movie",
+            title = "Peak Movies",
+            cardRatio = "2:3",
+            queries = listOf(
+                "Gladiator", "The Godfather", "Fight Club", "Avatar The Way of Water",
+                "Top Gun Maverick", "John Wick Chapter 4", "The Batman", "Mad Max Fury Road"
             )
         ),
         AnimeCategorySection(
@@ -432,53 +450,91 @@ object DefaultAnimeCategories {
             title = "Peak Anime",
             cardRatio = "2:3",
             queries = listOf(
-                "Attack on Titan", "One Piece", "Naruto", "Bleach",
-                "Hunter x Hunter", "Death Note", "Vinland Saga", "Frieren"
-            )
-        ),
-        AnimeCategorySection(
-            id = "must_watch",
-            title = "Must Watch",
-            cardRatio = "2:3",
-            queries = listOf(
-                "Your Name", "A Silent Voice", "Suzume", "Jujutsu Kaisen 0",
-                "One Punch Man", "Blue Lock", "Wind Breaker", "Haikyu!!"
-            )
-        ),
-        AnimeCategorySection(
-            id = "ghibli_studio",
-            title = "Ghibli Studio",
-            cardRatio = "2:3",
-            queries = listOf(
-                "Spirited Away", "My Neighbor Totoro", "Howl's Moving Castle",
-                "Princess Mononoke", "Kiki's Delivery Service", "Ponyo", "The Boy and the Heron"
+                "One Piece", "Naruto Shippuden", "Bleach", "Hunter x Hunter",
+                "Vinland Saga", "Frieren", "Fullmetal Alchemist Brotherhood", "Dragon Ball Super"
             )
         ),
         AnimeCategorySection(
             id = "marvel",
-            title = "Marvel",
+            title = "Marvel Studios",
             cardRatio = "2:3",
             queries = listOf(
-                "Avengers Endgame", "Spider-Man No Way Home", "Deadpool Wolverine",
-                "Doctor Strange", "Iron Man", "Thor Ragnarok", "Guardians of the Galaxy"
+                "Avengers Endgame", "Avengers Infinity War", "Spider-Man No Way Home",
+                "Deadpool Wolverine", "Doctor Strange", "Iron Man",
+                "Thor Ragnarok", "Guardians of the Galaxy"
             )
         ),
         AnimeCategorySection(
-            id = "peak_movie",
-            title = "Peak Movie",
+            id = "hollywood",
+            title = "Hollywood",
             cardRatio = "2:3",
             queries = listOf(
-                "Interstellar", "Inception", "Pushpa 2", "Kalki 2898 AD",
-                "Dune Part Two", "Oppenheimer", "Animal", "Jawan"
+                "Dune Part Two", "Mission Impossible Dead Reckoning", "Barbie",
+                "Fast X", "Jurassic World", "Venom", "Joker", "Deadpool"
+            )
+        ),
+        AnimeCategorySection(
+            id = "bollywood",
+            title = "Bollywood",
+            cardRatio = "2:3",
+            queries = listOf(
+                "Jawan", "Animal", "Pathaan", "Stree 2",
+                "12th Fail", "Dangal", "3 Idiots", "KGF Chapter 2"
+            )
+        ),
+        AnimeCategorySection(
+            id = "tollywood",
+            title = "Tollywood (Bangla)",
+            cardRatio = "2:3",
+            queries = listOf(
+                "Kelor Kirti", "Jamai 420", "Chander Pahar", "Bohurupi",
+                "Khadaan", "Baishe Srabon", "Pradhan", "Dhumketu"
+            )
+        ),
+        AnimeCategorySection(
+            id = "ghibli_studio",
+            title = "Studio Ghibli",
+            cardRatio = "2:3",
+            queries = listOf(
+                "Spirited Away", "My Neighbor Totoro", "Howl's Moving Castle",
+                "Princess Mononoke", "Kiki's Delivery Service", "Ponyo",
+                "The Boy and the Heron", "Grave of the Fireflies"
+            )
+        ),
+        AnimeCategorySection(
+            id = "peak_anime_movies",
+            title = "Peak Anime Movies",
+            cardRatio = "2:3",
+            queries = listOf(
+                "Your Name", "Suzume", "A Silent Voice", "Weathering with You",
+                "Jujutsu Kaisen 0", "Demon Slayer Mugen Train", "I Want to Eat Your Pancreas", "Josee the Tiger and the Fish"
             )
         ),
         AnimeCategorySection(
             id = "peak_webseries",
-            title = "Peak Webseries",
+            title = "Peak Web Series",
             cardRatio = "2:3",
             queries = listOf(
-                "Stranger Things", "Mirzapur", "Panchayat", "Breaking Bad",
-                "Money Heist", "The Boys", "Squid Game", "Wednesday"
+                "Game of Thrones", "Stranger Things", "Breaking Bad", "Dark",
+                "Peaky Blinders", "Money Heist", "The Boys", "The Last of Us"
+            )
+        ),
+        AnimeCategorySection(
+            id = "indian_webseries",
+            title = "Indian Web Series",
+            cardRatio = "2:3",
+            queries = listOf(
+                "Mirzapur", "Panchayat", "Sacred Games", "The Family Man",
+                "Paatal Lok", "Scam 1992", "Farzi", "Asur"
+            )
+        ),
+        AnimeCategorySection(
+            id = "k_drama",
+            title = "K-Drama",
+            cardRatio = "2:3",
+            queries = listOf(
+                "Squid Game", "All of Us Are Dead", "Crash Landing on You", "Vincenzo",
+                "Goblin", "Weak Hero Class 1", "Business Proposal", "My Name"
             )
         )
     )
