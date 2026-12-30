@@ -815,7 +815,7 @@ class AnimeHubRepository(
     suspend fun loadHomeFeed(forceReloadConfig: Boolean = true): AnimeHomeFeedResult = coroutineScope {
         // Prewarm all 40 curated Home feed AniList IDs in a single batched GraphQL call (~350ms) in parallel with config & scraper preview
         val prewarmDeferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(8500L) {
+            withTimeoutOrNull(3000L) {
                 metadataService.prewarmCuratedHomeMetadata()
             }
         }
@@ -879,7 +879,7 @@ class AnimeHubRepository(
 
         // Auto-updating Hero Banner directly from MovieBox + AnimeSky live home feeds (no Gist needed!)
         val resolvedHeroesDeferred = async(Dispatchers.IO) {
-            withTimeoutOrNull(8500L) {
+            withTimeoutOrNull(5500L) {
                 val mbHomeDef = async {
                     JsCatalogBridge.getHomeItems(JsCatalogBridge.MOVIEBOX_ID, page = 1)
                 }
@@ -927,8 +927,8 @@ class AnimeHubRepository(
         // Resolve ALL category sections concurrently (hits prewarmed memory cache in 0ms for all curated titles!)
         val allCatsDeferred = activeCats.mapIndexed { idx, cat ->
             async {
-                withTimeoutOrNull(11000L) {
-                    resolveCategorySection(cat, maxItems = 10, categoryIndex = idx)
+                withTimeoutOrNull(6500L) {
+                    resolveCategorySection(cat, maxItems = 8, categoryIndex = idx)
                 }
             }
         }
@@ -1042,10 +1042,17 @@ class AnimeHubRepository(
             fallbackQueriesForEmptyGistCategory(cat.title, categoryIndex)
         }.take(maxItems)
         val catLower = cat.title.lowercase(Locale.US)
-        val isMovieCategory = catLower.contains("marvel") || catLower.contains("peak movie") ||
-            catLower.contains("bollywood") || catLower.contains("hollywood")
-        val isSeriesCategory = catLower.contains("webseries") || catLower.contains("web series") ||
-            catLower.contains("web-series")
+        val isAnimeCat = catLower.contains("anime") || catLower.contains("ghibli")
+        val isMovieCategory = !isAnimeCat && (
+            catLower.contains("marvel") || catLower.contains("movie") ||
+                catLower.contains("bollywood") || catLower.contains("hollywood") ||
+                catLower.contains("tollywood") || catLower.contains("bangla")
+            )
+        val isSeriesCategory = !isAnimeCat && (
+            catLower.contains("webseries") || catLower.contains("web series") ||
+                catLower.contains("web-series") || catLower.contains("k-drama") ||
+                catLower.contains("drama")
+            )
         val rawItems = queries.map { q ->
             AnimeCatalogItem(
                 rawTitle = q,
@@ -1062,7 +1069,8 @@ class AnimeHubRepository(
             limit = maxItems,
             defaultRatio = cat.cardRatio,
             defaultFocusX = cat.focusX,
-            displayCleanName = true
+            displayCleanName = true,
+            skipProviderSearch = true
         )
     }
 
@@ -1307,7 +1315,8 @@ class AnimeHubRepository(
         limit: Int = 12,
         defaultRatio: String = "2:3",
         defaultFocusX: Int = 50,
-        displayCleanName: Boolean = false
+        displayCleanName: Boolean = false,
+        skipProviderSearch: Boolean = false
     ): List<EnrichedAnimeEntry> = coroutineScope {
         items.take(limit).map { item ->
             async {
@@ -1327,7 +1336,7 @@ class AnimeHubRepository(
                             isMovie = item.isMovieHint && !item.isSeriesHint
                         )
                     }
-                    val p = item.overridePoster.ifBlank { item.sitePoster }
+                    val p = item.overridePoster.ifBlank { item.sitePoster }.ifBlank { cInfo?.poster.orEmpty() }
                     ResolvedAnimeMetadata(
                         animeMeta = AnimeMeta(
                             anilistId = 0,
@@ -1339,7 +1348,7 @@ class AnimeHubRepository(
                             cast = cInfo?.cast.orEmpty()
                         ),
                         posterUrl = p,
-                        backdropUrl = item.overrideBackdrop.ifBlank { p }
+                        backdropUrl = item.overrideBackdrop.ifBlank { cInfo?.background.orEmpty() }.ifBlank { p }
                     )
                 } else {
                     withTimeoutOrNull(7500L) {
@@ -1355,8 +1364,8 @@ class AnimeHubRepository(
                 var resolvedUrl = item.url
                 var resolvedExtras = item.extraSourceUrls
                 var resolvedSourceName = item.sourceName
-                if (item.isMovieHint || item.isSeriesHint) {
-                    val mbCatMatch = withTimeoutOrNull(6500L) {
+                if (!skipProviderSearch && (item.isMovieHint || item.isSeriesHint)) {
+                    val mbCatMatch = withTimeoutOrNull(5000L) {
                         JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, item.rawTitle).firstOrNull {
                             UnifiedAnimeMerger.computeTitleMatchScore(item.rawTitle, it.title) >= 70
                         }

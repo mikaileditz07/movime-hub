@@ -13,8 +13,6 @@ import com.movime.hub.model.AnimeSubtitleTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.Call
@@ -52,7 +50,6 @@ object JsProviderRuntime {
     private const val MAX_MEMORY_BYTES = 48L * 1024L * 1024L
     private const val MAX_STACK_BYTES = 1L * 1024L * 1024L
     private const val MAX_RESPONSE_BYTES = 5 * 1024 * 1024
-    private val runtimeMutex = Mutex()
 
     // Per-provider in-memory KV store (caches MovieBox crypto sessions & tokens across calls)
     private val kvStorage = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
@@ -311,9 +308,8 @@ object JsProviderRuntime {
             }
         """.trimIndent()
 
-        val evalOut = runtimeMutex.withLock {
-            withTimeout(14_000L) {
-                quickJs(Dispatchers.IO) {
+        val evalOut = withTimeout(12_000L) {
+            quickJs(Dispatchers.IO) {
             memoryLimit = MAX_MEMORY_BYTES
             maxStackSize = MAX_STACK_BYTES
 
@@ -398,7 +394,6 @@ object JsProviderRuntime {
             }
 
             evaluate<Any?>(runnerScript)
-                }
             }
         }
 

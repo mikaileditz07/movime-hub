@@ -6,7 +6,7 @@
     <string name="anime_search_placeholder">Search anime, movies, web-series…</string>
     <string name="anime_search_button">Search</string>
     <string name="anime_see_all">See All</string>
-    <string name="anime_status_syncing">Syncing live catalog…</string>
+    <string name="anime_status_syncing">Loading movies &amp; anime…</string>
     <string name="anime_resources">Resources</string>
     <string name="anime_full_movie">Full Movie</string>
     <string name="anime_more_like_this">More Like This</string>

@@ -128,13 +128,17 @@ object CinemetaMovieHelper {
                         }
                     }
                 }
+                val poster = meta.optString("poster", "").trim()
+                val background = meta.optString("background", "").trim()
                 CinemetaMovieInfo(
                     imdbId = imdbId,
                     rating = rating,
                     year = year,
                     genres = genres,
                     synopsis = synopsis,
-                    cast = cast
+                    cast = cast,
+                    poster = poster,
+                    background = background
                 )
             }
         }.getOrNull()
