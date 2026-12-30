@@ -16,7 +16,9 @@ data class CinemetaMovieInfo(
     val year: String = "",
     val genres: List<String> = emptyList(),
     val synopsis: String = "",
-    val cast: List<AnimeCharacterCast> = emptyList()
+    val cast: List<AnimeCharacterCast> = emptyList(),
+    val poster: String = "",
+    val background: String = ""
 )
 
 /**
