@@ -1025,7 +1025,7 @@ private fun LumiNativeProVideoPlayer(
             )
 
             val lowerUrl = activePlayUrl.lowercase(Locale.US)
-            val isDashUrl = com.movime.hub.data.moviebox.MovieBoxAdapt.isDashUrl(activePlayUrl)
+            val isDashUrl = com.movime.hub.data.providers.JsCatalogBridge.isDashUrl(activePlayUrl)
             val isHlsUrl = !isDashUrl && (
                 activePlayIsHls ||
                     lowerUrl.contains(".m3u8") ||

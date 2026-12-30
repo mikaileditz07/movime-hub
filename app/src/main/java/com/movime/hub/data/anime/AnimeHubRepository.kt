@@ -2,7 +2,7 @@ package com.movime.hub.data.anime
 
 import android.content.Context
 import com.movime.hub.MovimeHubApp
-import com.movime.hub.data.moviebox.MovieBoxProvider
+import com.movime.hub.data.providers.JsCatalogBridge
 import com.movime.hub.model.AnimeCatalogItem
 import com.movime.hub.model.AnimeCategorySection
 import com.movime.hub.model.AnimeCharacterCast
@@ -103,7 +103,8 @@ class AnimeHubRepository(
 
         fun streamServerPriority(stream: AnimeStream): Int {
             return when {
-                stream.sourceName.equals(MovieBoxProvider.SOURCE_NAME, ignoreCase = true) -> 98
+                stream.sourceName.equals(JsCatalogBridge.MOVIEBOX_SOURCE_NAME, ignoreCase = true) -> 98
+                stream.sourceName.equals(JsCatalogBridge.ANIMESKY_SOURCE_NAME, ignoreCase = true) -> 96
                 stream.sourceName.equals(PvrPlayScraper.SOURCE_NAME, ignoreCase = true) -> 95
                 stream.sourceName.equals(HDHub4uScraper.SOURCE_NAME, ignoreCase = true) -> 94
                 stream.sourceName.equals(AnimeSaltScraper.SOURCE_NAME, ignoreCase = true) -> 88
@@ -165,8 +166,6 @@ class AnimeHubRepository(
     val hdHub4uScraper = HDHub4uScraper(
         baseUrlProvider = { hdHub4uBaseUrl }
     )
-
-    val movieBoxProvider = MovieBoxProvider()
 
     val pvrPlayScraper = PvrPlayScraper(
         baseUrlProvider = { pvrPlayBaseUrl }
@@ -1218,7 +1217,7 @@ class AnimeHubRepository(
         var resolvedPoster = metaRes.posterUrl
         var resolvedSourceUrl = sourceUrl
         var resolvedSourceName = when {
-            MovieBoxProvider.isMovieBoxUrl(resolvedSourceUrl) -> MovieBoxProvider.SOURCE_NAME
+            JsCatalogBridge.isJsUrl(resolvedSourceUrl) -> JsCatalogBridge.MOVIEBOX_SOURCE_NAME
             hdHub4uScraper.matchesUrl(resolvedSourceUrl) -> HDHub4uScraper.SOURCE_NAME
             else -> ""
         }
@@ -1227,7 +1226,7 @@ class AnimeHubRepository(
         if (resolvedPoster.isBlank() || (resolvedSourceUrl.isBlank() && rawObj.isMovieOrSeriesHint)) {
             val mbMatch = if (rawObj.isMovieOrSeriesHint) {
                 withTimeoutOrNull(5500L) {
-                    movieBoxProvider.searchCatalogItems(effectiveQuery).firstOrNull {
+                    JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, effectiveQuery).firstOrNull {
                         UnifiedAnimeMerger.computeTitleMatchScore(effectiveQuery, it.title) >= 70
                     }
                 }
@@ -1247,7 +1246,7 @@ class AnimeHubRepository(
                 if (resolvedSourceUrl.isBlank()) {
                     resolvedSourceUrl = scraperMatch.url
                     resolvedSourceName = when {
-                        MovieBoxProvider.isMovieBoxUrl(resolvedSourceUrl) -> MovieBoxProvider.SOURCE_NAME
+                        JsCatalogBridge.isJsUrl(resolvedSourceUrl) -> JsCatalogBridge.MOVIEBOX_SOURCE_NAME
                         hdHub4uScraper.matchesUrl(resolvedSourceUrl) -> HDHub4uScraper.SOURCE_NAME
                         else -> resolvedSourceName
                     }
@@ -1328,14 +1327,14 @@ class AnimeHubRepository(
                 var resolvedSourceName = item.sourceName
                 if (item.isMovieHint || item.isSeriesHint) {
                     val mbCatMatch = withTimeoutOrNull(6500L) {
-                        movieBoxProvider.searchCatalogItems(item.rawTitle).firstOrNull {
+                        JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, item.rawTitle).firstOrNull {
                             UnifiedAnimeMerger.computeTitleMatchScore(item.rawTitle, it.title) >= 70
                         }
                     }
                     if (mbCatMatch != null) {
                         resolvedPoster = mbCatMatch.imageUrl.ifBlank { resolvedPoster }
                         resolvedUrl = mbCatMatch.url
-                        resolvedSourceName = MovieBoxProvider.SOURCE_NAME
+                        resolvedSourceName = JsCatalogBridge.MOVIEBOX_SOURCE_NAME
                     }
                 }
                 if (resolvedPoster.isBlank() || (resolvedUrl.isBlank() && !item.isMovieHint && !item.isSeriesHint)) {
@@ -1382,7 +1381,12 @@ class AnimeHubRepository(
         // Step 1: Fast MovieBox-first search (parallel with anime catalog merger for broad anime coverage)
         val movieBoxSearchDeferred = async(Dispatchers.IO) {
             withTimeoutOrNull(10_000L) {
-                movieBoxProvider.searchCatalogItems(trimmed)
+                JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, trimmed)
+            }.orEmpty()
+        }
+        val animeSkySearchDeferred = async(Dispatchers.IO) {
+            withTimeoutOrNull(7_500L) {
+                JsCatalogBridge.searchCatalogItems(JsCatalogBridge.ANIMESKY_ID, trimmed)
             }.orEmpty()
         }
         val animeSearchDeferred = async(Dispatchers.IO) {
@@ -1391,25 +1395,30 @@ class AnimeHubRepository(
             }.orEmpty()
         }
         val movieBoxItems = movieBoxSearchDeferred.await()
+        val animeSkyItems = animeSkySearchDeferred.await()
         val animeItems = animeSearchDeferred.await()
 
         val combinedItems = buildList {
             val scoredMovieBox = movieBoxItems.map { item ->
                 val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 18
-                Triple(item, MovieBoxProvider.SOURCE_NAME, s)
+                Triple(item, JsCatalogBridge.MOVIEBOX_SOURCE_NAME, s)
+            }
+            val scoredAnimeSky = animeSkyItems.map { item ->
+                val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title) + 12
+                Triple(item, JsCatalogBridge.ANIMESKY_SOURCE_NAME, s)
             }
             val scoredAnime = animeItems.map { item ->
                 val s = UnifiedAnimeMerger.computeTitleMatchScore(trimmed, item.title)
                 Triple(item, "ANIME", s)
             }
-            addAll((scoredMovieBox + scoredAnime).sortedByDescending { it.third }.map { it.first to it.second })
+            addAll((scoredMovieBox + scoredAnimeSky + scoredAnime).sortedByDescending { it.third }.map { it.first to it.second })
         }
 
         // Step 2: Build cards immediately using scraper sitePoster first, falling back to verified AniList poster
         val scraperEntries = combinedItems.take(36).map { (saltItem, originSource) ->
             val isFromHdHub = originSource == HDHub4uScraper.SOURCE_NAME
             val isFromPvrPlay = originSource == PvrPlayScraper.SOURCE_NAME
-            val isFromMovieBox = originSource == MovieBoxProvider.SOURCE_NAME
+            val isFromMovieBox = originSource == JsCatalogBridge.MOVIEBOX_SOURCE_NAME
             val isNonAnimeSource = isFromHdHub || isFromPvrPlay || isFromMovieBox
             val catItem = unifiedMerger.toCatalogItem(saltItem).let { base ->
                 when {
@@ -1419,7 +1428,7 @@ class AnimeHubRepository(
                         isSeriesHint = !saltItem.type.equals("MOVIE", ignoreCase = true)
                     )
                     isFromMovieBox -> base.copy(
-                        sourceName = MovieBoxProvider.SOURCE_NAME,
+                        sourceName = JsCatalogBridge.MOVIEBOX_SOURCE_NAME,
                         isMovieHint = saltItem.type.equals("MOVIE", ignoreCase = true),
                         isSeriesHint = !saltItem.type.equals("MOVIE", ignoreCase = true)
                     )
@@ -1583,7 +1592,7 @@ class AnimeHubRepository(
     suspend fun resolvePostUrlIfMissing(entry: EnrichedAnimeEntry): Pair<String, List<String>> = withContext(Dispatchers.IO) {
         val currentUrl = entry.item.url.trim()
         val currentExtras = entry.item.extraSourceUrls
-        if (MovieBoxProvider.isMovieBoxUrl(currentUrl) ||
+        if (JsCatalogBridge.isJsUrl(currentUrl) ||
             PvrPlayScraper.isPvrPlayUrl(currentUrl)
         ) {
             return@withContext Pair(currentUrl, currentExtras)
@@ -1596,12 +1605,12 @@ class AnimeHubRepository(
         }
         val queryTitle = entry.cleanTitleText.ifBlank { entry.item.rawTitle }
         val preferHdHub = entry.item.sourceName.equals(HDHub4uScraper.SOURCE_NAME, ignoreCase = true) ||
-            entry.item.sourceName.equals(MovieBoxProvider.SOURCE_NAME, ignoreCase = true) ||
+            entry.item.sourceName.equals(JsCatalogBridge.MOVIEBOX_SOURCE_NAME, ignoreCase = true) ||
             entry.isWebSeries ||
             (entry.isMovie && (entry.meta?.anilistId ?: 0) == 0)
         if (preferHdHub) {
             val mbMatch = withTimeoutOrNull(6500L) {
-                movieBoxProvider.searchCatalogItems(queryTitle).firstOrNull {
+                JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, queryTitle).firstOrNull {
                     UnifiedAnimeMerger.computeTitleMatchScore(queryTitle, it.title) >= 75
                 }
             }
@@ -1625,7 +1634,7 @@ class AnimeHubRepository(
             Pair(bestMatch.url, allExtras)
         } else {
             val fallbackMb = withTimeoutOrNull(5500L) {
-                movieBoxProvider.searchCatalogItems(queryTitle).firstOrNull {
+                JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, queryTitle).firstOrNull {
                     UnifiedAnimeMerger.computeTitleMatchScore(queryTitle, it.title) >= 75
                 }
             }
@@ -1658,7 +1667,7 @@ class AnimeHubRepository(
     ): Triple<Map<Int, AnimeSeason>, List<String>, Boolean> = withContext(Dispatchers.IO) {
         val details = when {
             PvrPlayScraper.isPvrPlayUrl(postUrl) -> pvrPlayScraper.fetchDetails(postUrl)
-            MovieBoxProvider.isMovieBoxUrl(postUrl) -> movieBoxProvider.fetchAnimeSaltDetails(postUrl)
+            JsCatalogBridge.isJsUrl(postUrl) -> JsCatalogBridge.fetchDetails(postUrl)
             hdHub4uScraper.matchesUrl(postUrl) -> hdHub4uScraper.fetchDetails(postUrl)
             else -> unifiedMerger.fetchUnifiedDetails(
                 primaryUrl = postUrl,
@@ -1671,9 +1680,9 @@ class AnimeHubRepository(
                 isMovieHint = isMovie
             ) ?: if (isMovie || anilistId == 0) {
                 val queryFallback = cleanTitle.ifBlank { rawTitle }
-                movieBoxProvider.searchCatalogItems(queryFallback)
+                JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, queryFallback)
                     .firstOrNull { UnifiedAnimeMerger.computeTitleMatchScore(queryFallback, it.title) >= 75 }
-                    ?.url?.let { mbUrl -> movieBoxProvider.fetchAnimeSaltDetails(mbUrl) }
+                    ?.url?.let { mbUrl -> JsCatalogBridge.fetchDetails(mbUrl) }
                     ?: hdHub4uScraper.searchMoviesAndSeries(queryFallback)
                         .firstOrNull()?.url?.let { hdUrl -> hdHub4uScraper.fetchDetails(hdUrl) }
             } else null
@@ -1777,10 +1786,10 @@ class AnimeHubRepository(
         }
 
         // Direct MovieBox entry resolution (primary source — always resolves directly!)
-        if (MovieBoxProvider.isMovieBoxUrl(primaryEpUrl)) {
+        if (JsCatalogBridge.isJsUrl(primaryEpUrl)) {
             val mbDef = async {
                 withTimeoutOrNull(15000L) {
-                    movieBoxProvider.resolveEpisodeStreams(primaryEpUrl)
+                    JsCatalogBridge.resolveEpisodeStreams(primaryEpUrl)
                 }.orEmpty()
             }
             val hdDef = if (queryTitle.isNotBlank()) {
@@ -1856,16 +1865,16 @@ class AnimeHubRepository(
                     queryTitle.substringBefore("(").substringBefore("[").trim()
                 }
                 val mbRescue = withTimeoutOrNull(15000L) {
-                    val mbResults = movieBoxProvider.searchCatalogItems(cleanMbQuery).ifEmpty {
+                    val mbResults = JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, cleanMbQuery).ifEmpty {
                         val shortQ = cleanMbQuery.split(" ").filter { it.isNotBlank() }.take(3).joinToString(" ")
                         if (shortQ.isNotBlank() && shortQ != cleanMbQuery) {
-                            movieBoxProvider.searchCatalogItems(shortQ)
+                            JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, shortQ)
                         } else emptyList()
                     }
                     val cand = mbResults.firstOrNull {
                         UnifiedAnimeMerger.computeTitleMatchScore(cleanMbQuery, it.title) >= 68
                     } ?: mbResults.firstOrNull() ?: return@withTimeoutOrNull emptyList()
-                    val mbDetails = movieBoxProvider.fetchAnimeSaltDetails(cand.url) ?: return@withTimeoutOrNull emptyList()
+                    val mbDetails = JsCatalogBridge.fetchDetails(cand.url) ?: return@withTimeoutOrNull emptyList()
                     val epUrl = if (mbDetails.type.equals("MOVIE", ignoreCase = true)) {
                         mbDetails.episodes.firstOrNull()?.url.orEmpty()
                     } else {
@@ -1874,7 +1883,7 @@ class AnimeHubRepository(
                                 (it.number.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 1) == targetEpNum
                         }?.url ?: mbDetails.episodes.firstOrNull()?.url.orEmpty()
                     }
-                    if (epUrl.isNotBlank()) movieBoxProvider.resolveEpisodeStreams(epUrl) else emptyList()
+                    if (epUrl.isNotBlank()) JsCatalogBridge.resolveEpisodeStreams(epUrl) else emptyList()
                 }.orEmpty()
                 if (mbRescue.isNotEmpty()) {
                     return@withContext finalizeResolvedStreams(mbRescue)
@@ -2242,14 +2251,14 @@ class AnimeHubRepository(
         if (cleanQ.isBlank()) return@withContext emptyList()
         runCatching {
             withTimeoutOrNull(18000L) {
-                val mbResults = movieBoxProvider.searchCatalogItems(cleanQ).ifEmpty {
+                val mbResults = JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, cleanQ).ifEmpty {
                     val shortQ = cleanQ.split(" ").filter { it.isNotBlank() }.take(3).joinToString(" ")
-                    if (shortQ.isNotBlank() && shortQ != cleanQ) movieBoxProvider.searchCatalogItems(shortQ) else emptyList()
+                    if (shortQ.isNotBlank() && shortQ != cleanQ) JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, shortQ) else emptyList()
                 }
                 val cand = mbResults.firstOrNull {
                     UnifiedAnimeMerger.computeTitleMatchScore(cleanQ, it.title) >= 65
                 } ?: mbResults.firstOrNull() ?: return@withTimeoutOrNull emptyList()
-                val mbDetails = movieBoxProvider.fetchAnimeSaltDetails(cand.url) ?: return@withTimeoutOrNull emptyList()
+                val mbDetails = JsCatalogBridge.fetchDetails(cand.url) ?: return@withTimeoutOrNull emptyList()
                 val epUrl = if (mbDetails.type.equals("MOVIE", ignoreCase = true)) {
                     mbDetails.episodes.firstOrNull()?.url.orEmpty()
                 } else {
@@ -2258,7 +2267,7 @@ class AnimeHubRepository(
                             (it.number.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 1) == targetEpNum
                     }?.url ?: mbDetails.episodes.firstOrNull()?.url.orEmpty()
                 }
-                if (epUrl.isNotBlank()) movieBoxProvider.resolveEpisodeStreams(epUrl) else emptyList()
+                if (epUrl.isNotBlank()) JsCatalogBridge.resolveEpisodeStreams(epUrl) else emptyList()
             }.orEmpty()
         }.getOrDefault(emptyList())
     }
@@ -2317,7 +2326,7 @@ class AnimeHubRepository(
             return if (isDub) "HiAnime (English Dub)" else "HiAnime (Japanese Sub)"
         }
 
-        if (stream.sourceName.equals(MovieBoxProvider.SOURCE_NAME, ignoreCase = true) ||
+        if (stream.sourceName.equals(JsCatalogBridge.MOVIEBOX_SOURCE_NAME, ignoreCase = true) ||
             stream.sourceName.equals(PvrPlayScraper.SOURCE_NAME, ignoreCase = true)
         ) {
             return stream.label.trim().ifBlank { stream.sourceName }
@@ -2578,10 +2587,10 @@ class AnimeHubRepository(
     private fun isLiveActionEntry(entry: EnrichedAnimeEntry): Boolean {
         val url = entry.item.url
         val src = entry.item.sourceName
-        if (MovieBoxProvider.isMovieBoxUrl(url) ||
+        if (JsCatalogBridge.isJsUrl(url) ||
             PvrPlayScraper.isPvrPlayUrl(url) ||
             hdHub4uScraper.matchesUrl(url) ||
-            src.equals(MovieBoxProvider.SOURCE_NAME, ignoreCase = true) ||
+            src.equals(JsCatalogBridge.MOVIEBOX_SOURCE_NAME, ignoreCase = true) ||
             src.equals(PvrPlayScraper.SOURCE_NAME, ignoreCase = true) ||
             src.equals(HDHub4uScraper.SOURCE_NAME, ignoreCase = true)
         ) return true
@@ -2725,7 +2734,7 @@ class AnimeHubRepository(
 
                 val fetchedLists = queries.map { q ->
                     async {
-                        val mb = withTimeoutOrNull(6500L) { movieBoxProvider.searchCatalogItems(q) }.orEmpty()
+                        val mb = withTimeoutOrNull(6500L) { JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, q) }.orEmpty()
                         val hd = withTimeoutOrNull(6500L) { hdHub4uScraper.searchMoviesAndSeries(q) }.orEmpty()
                         mb + hd
                     }
@@ -2751,7 +2760,7 @@ class AnimeHubRepository(
                         isMovieHint = wantMovie,
                         isSeriesHint = !wantMovie,
                         sourceName = when {
-                            MovieBoxProvider.isMovieBoxUrl(rawItem.url) -> MovieBoxProvider.SOURCE_NAME
+                            JsCatalogBridge.isJsUrl(rawItem.url) -> JsCatalogBridge.MOVIEBOX_SOURCE_NAME
                             else -> HDHub4uScraper.SOURCE_NAME
                         }
                     )

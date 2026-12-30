@@ -37,9 +37,16 @@ object JsStreamResolver {
         val typedProviders = manager.getActiveProviders(typeFilter)
         val allProviders = manager.getActiveProviders(null)
         val providers = buildList {
-            // Always run MovieBox alongside anime/movie providers (covers anime movies like Grave of the Fireflies + Hindi dubs)
-            allProviders.firstOrNull { it.entry.id.equals("movieboxwatch", ignoreCase = true) }?.let { add(it) }
-            typedProviders.forEach { p -> if (none { it.entry.id == p.entry.id }) add(p) }
+            if (isMovie || isWebSeries) {
+                allProviders.firstOrNull { it.entry.id.equals("movieboxwatch", ignoreCase = true) }?.let { add(it) }
+                typedProviders.forEach { p -> if (none { it.entry.id == p.entry.id }) add(p) }
+            } else {
+                // Fast anime priority: AnimeSky + AnimeSalt + MovieBox (covers anime movies & Hindi dubs)
+                allProviders.firstOrNull { it.entry.id.equals("animesky", ignoreCase = true) }?.let { add(it) }
+                allProviders.firstOrNull { it.entry.id.equals("animesalt", ignoreCase = true) }?.let { add(it) }
+                allProviders.firstOrNull { it.entry.id.equals("movieboxwatch", ignoreCase = true) }?.let { add(it) }
+                typedProviders.forEach { p -> if (none { it.entry.id == p.entry.id }) add(p) }
+            }
             if (isEmpty()) addAll(allProviders)
         }
         if (providers.isEmpty()) return@withContext emptyList()

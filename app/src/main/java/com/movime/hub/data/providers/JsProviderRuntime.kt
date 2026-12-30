@@ -117,6 +117,141 @@ object JsProviderRuntime {
     ): List<AnimeStream> {
         val queryJson = JSONObject.quote(queryTitle)
         val altJson = JSONArray(altTitles.distinct().take(4)).toString()
+        val actionJs = """
+            const targetQuery = $queryJson;
+            const altList = $altJson;
+            const wantSeason = $seasonNumber;
+            const wantEp = $episodeNumber;
+            const wantMovie = ${if (isMovie) "true" else "false"};
+
+            function norm(s) {
+              return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+            }
+
+            function scoreTitle(query, candidate) {
+              const q = norm(query);
+              const c = norm(candidate);
+              if (!q || !c) return 0;
+              if (q === c) return 100;
+              if (c.indexOf(q) !== -1 || q.indexOf(c) !== -1) return 85;
+              const qt = q.split(/\s+/).filter(Boolean);
+              const ct = c.split(/\s+/).filter(Boolean);
+              if (!qt.length || !ct.length) return 0;
+              let hits = 0;
+              for (let i = 0; i < qt.length; i++) {
+                if (ct.indexOf(qt[i]) !== -1) hits++;
+              }
+              return Math.round((hits / qt.length) * 80);
+            }
+
+            const queries = [targetQuery];
+            for (let i = 0; i < altList.length; i++) {
+              if (altList[i] && queries.indexOf(altList[i]) === -1) queries.push(altList[i]);
+            }
+
+            let bestItem = null;
+            let bestScore = 0;
+
+            for (let qi = 0; qi < Math.min(2, queries.length); qi++) {
+              let sRes = null;
+              try {
+                sRes = await __p.search(queries[qi], 1);
+              } catch (e) {
+                sRes = null;
+              }
+              const items = (sRes && Array.isArray(sRes.items)) ? sRes.items : (Array.isArray(sRes) ? sRes : []);
+              for (let j = 0; j < items.length; j++) {
+                const it = items[j];
+                if (!it || !it.url) continue;
+                const baseSc = Math.max(
+                  scoreTitle(targetQuery, it.title || it.name || ""),
+                  scoreTitle(queries[qi], it.title || it.name || "")
+                );
+                const itType = String(it.type || "").toLowerCase();
+                const typeBonus = (wantMovie && itType === "movie") || (!wantMovie && itType && itType !== "movie") ? 10 : 0;
+                const sc = baseSc + typeBonus;
+                if (sc > bestScore) {
+                  bestScore = sc;
+                  bestItem = it;
+                }
+              }
+              if (bestScore >= 85) break;
+            }
+
+            if (!bestItem || bestScore < 45) return "[]";
+
+            let details = null;
+            try {
+              details = await __p.getDetails(bestItem.url);
+            } catch (e) {
+              return "[]";
+            }
+            if (!details) return "[]";
+
+            const eps = Array.isArray(details.episodes) ? details.episodes : [];
+            let playUrl = "";
+            if (wantMovie || eps.length === 0) {
+              playUrl = (details.item && details.item.url) ? details.item.url : (eps[0] ? eps[0].url : bestItem.url);
+            } else {
+              let match = null;
+              for (let i = 0; i < eps.length; i++) {
+                const ep = eps[i];
+                if (!ep || !ep.url) continue;
+                const sn = Number(ep.seasonNumber || ep.season || 1);
+                const en = Number(ep.number || ep.ep || ep.episode || (i + 1));
+                if (sn === wantSeason && en === wantEp) {
+                  match = ep;
+                  break;
+                }
+              }
+              if (!match) {
+                for (let i = 0; i < eps.length; i++) {
+                  const ep = eps[i];
+                  if (!ep || !ep.url) continue;
+                  const en = Number(ep.number || ep.ep || ep.episode || (i + 1));
+                  if (en === wantEp) {
+                    match = ep;
+                    break;
+                  }
+                }
+              }
+              playUrl = (match && match.url) ? match.url : (eps[0] && eps[0].url ? eps[0].url : "");
+            }
+
+            if (!playUrl) return "[]";
+
+            let stRes = null;
+            try {
+              stRes = await __p.getStreams(playUrl);
+            } catch (e) {
+              return "[]";
+            }
+            const streams = (stRes && Array.isArray(stRes.streams)) ? stRes.streams : (Array.isArray(stRes) ? stRes : []);
+            return JSON.stringify(streams);
+        """.trimIndent()
+
+        val rawJson = evaluateProviderAction(
+            loaded = loaded,
+            baseUrlOverride = baseUrlOverride,
+            actionJs = actionJs,
+            defaultReturn = "[]"
+        )
+
+        return parseStreamsJson(
+            rawJson = rawJson,
+            providerName = loaded.entry.name,
+            defaultReferer = baseUrlOverride.ifBlank { loaded.baseUrl }.let {
+                if (it.isNotBlank()) "${it.trimEnd('/')}/" else ""
+            }
+        )
+    }
+
+    internal suspend fun evaluateProviderAction(
+        loaded: JsLoadedProvider,
+        baseUrlOverride: String = loaded.baseUrl,
+        actionJs: String,
+        defaultReturn: String = "null"
+    ): String {
         val baseOverrideLiteral = JSONObject.quote(baseUrlOverride.trim())
         val activeProviderId = java.util.concurrent.atomic.AtomicReference(loaded.entry.id)
 
@@ -152,7 +287,7 @@ object JsProviderRuntime {
                   ? provider
                   : (typeof globalThis.provider !== "undefined" ? globalThis.provider : module.exports));
                 if (!__p || typeof __p !== "object") {
-                  return "[]";
+                  return ${JSONObject.quote(defaultReturn)};
                 }
                 if (__p.meta && typeof __p.meta === "object" && __p.meta.id) {
                   host.setProviderId(String(__p.meta.id));
@@ -160,123 +295,13 @@ object JsProviderRuntime {
                 if (BASE_URL_OVERRIDE && __p.meta && typeof __p.meta === "object") {
                   __p.meta = Object.assign({}, __p.meta, { baseUrl: BASE_URL_OVERRIDE });
                 }
-
-                const targetQuery = $queryJson;
-                const altList = $altJson;
-                const wantSeason = $seasonNumber;
-                const wantEp = $episodeNumber;
-                const wantMovie = ${if (isMovie) "true" else "false"};
-
-                function norm(s) {
-                  return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-                }
-
-                function scoreTitle(query, candidate) {
-                  const q = norm(query);
-                  const c = norm(candidate);
-                  if (!q || !c) return 0;
-                  if (q === c) return 100;
-                  if (c.indexOf(q) !== -1 || q.indexOf(c) !== -1) return 85;
-                  const qt = q.split(/\s+/).filter(Boolean);
-                  const ct = c.split(/\s+/).filter(Boolean);
-                  if (!qt.length || !ct.length) return 0;
-                  let hits = 0;
-                  for (let i = 0; i < qt.length; i++) {
-                    if (ct.indexOf(qt[i]) !== -1) hits++;
-                  }
-                  return Math.round((hits / qt.length) * 80);
-                }
-
-                const queries = [targetQuery];
-                for (let i = 0; i < altList.length; i++) {
-                  if (altList[i] && queries.indexOf(altList[i]) === -1) queries.push(altList[i]);
-                }
-
-                let bestItem = null;
-                let bestScore = 0;
-
-                for (let qi = 0; qi < Math.min(2, queries.length); qi++) {
-                  let sRes = null;
-                  try {
-                    sRes = await __p.search(queries[qi], 1);
-                  } catch (e) {
-                    sRes = null;
-                  }
-                  const items = (sRes && Array.isArray(sRes.items)) ? sRes.items : (Array.isArray(sRes) ? sRes : []);
-                  for (let j = 0; j < items.length; j++) {
-                    const it = items[j];
-                    if (!it || !it.url) continue;
-                    const baseSc = Math.max(
-                      scoreTitle(targetQuery, it.title || it.name || ""),
-                      scoreTitle(queries[qi], it.title || it.name || "")
-                    );
-                    const itType = String(it.type || "").toLowerCase();
-                    const typeBonus = (wantMovie && itType === "movie") || (!wantMovie && itType && itType !== "movie") ? 10 : 0;
-                    const sc = baseSc + typeBonus;
-                    if (sc > bestScore) {
-                      bestScore = sc;
-                      bestItem = it;
-                    }
-                  }
-                  if (bestScore >= 85) break;
-                }
-
-                if (!bestItem || bestScore < 45) return "[]";
-
-                let details = null;
-                try {
-                  details = await __p.getDetails(bestItem.url);
-                } catch (e) {
-                  return "[]";
-                }
-                if (!details) return "[]";
-
-                const eps = Array.isArray(details.episodes) ? details.episodes : [];
-                let playUrl = "";
-                if (wantMovie || eps.length === 0) {
-                  playUrl = (details.item && details.item.url) ? details.item.url : (eps[0] ? eps[0].url : bestItem.url);
-                } else {
-                  let match = null;
-                  for (let i = 0; i < eps.length; i++) {
-                    const ep = eps[i];
-                    if (!ep || !ep.url) continue;
-                    const sn = Number(ep.seasonNumber || ep.season || 1);
-                    const en = Number(ep.number || ep.ep || ep.episode || (i + 1));
-                    if (sn === wantSeason && en === wantEp) {
-                      match = ep;
-                      break;
-                    }
-                  }
-                  if (!match) {
-                    for (let i = 0; i < eps.length; i++) {
-                      const ep = eps[i];
-                      if (!ep || !ep.url) continue;
-                      const en = Number(ep.number || ep.ep || ep.episode || (i + 1));
-                      if (en === wantEp) {
-                        match = ep;
-                        break;
-                      }
-                    }
-                  }
-                  playUrl = (match && match.url) ? match.url : (eps[0] && eps[0].url ? eps[0].url : "");
-                }
-
-                if (!playUrl) return "[]";
-
-                let stRes = null;
-                try {
-                  stRes = await __p.getStreams(playUrl);
-                } catch (e) {
-                  return "[]";
-                }
-                const streams = (stRes && Array.isArray(stRes.streams)) ? stRes.streams : (Array.isArray(stRes) ? stRes : []);
-                return JSON.stringify(streams);
+                $actionJs
               })();
               __galxResolve(__galxOut);
               __galxOut;
             } catch (__err) {
               __galxError(String(__err && __err.message ? __err.message : __err));
-              "[]";
+              ${JSONObject.quote(defaultReturn)};
             }
         """.trimIndent()
 
@@ -368,17 +393,9 @@ object JsProviderRuntime {
         }
 
         if (!capturedError.isNullOrBlank()) {
-            return emptyList()
+            return defaultReturn
         }
-        val rawJson = capturedJson ?: (evalOut as? String).orEmpty()
-
-        return parseStreamsJson(
-            rawJson = rawJson,
-            providerName = loaded.entry.name,
-            defaultReferer = baseUrlOverride.ifBlank { loaded.baseUrl }.let {
-                if (it.isNotBlank()) "${it.trimEnd('/')}/" else ""
-            }
-        )
+        return capturedJson ?: (evalOut as? String).orEmpty().ifBlank { defaultReturn }
     }
 
     private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
@@ -550,7 +567,7 @@ object JsProviderRuntime {
         }.getOrDefault(raw)
     }
 
-    private fun parseStreamsJson(
+    internal fun parseStreamsJson(
         rawJson: String,
         providerName: String,
         defaultReferer: String

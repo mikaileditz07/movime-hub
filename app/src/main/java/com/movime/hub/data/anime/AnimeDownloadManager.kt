@@ -314,7 +314,7 @@ class AnimeDownloadController private constructor(private val appContext: Contex
         }
 
         val lowerUrl = target.url.lowercase(Locale.US)
-        val isDash = com.movime.hub.data.moviebox.MovieBoxAdapt.isDashUrl(target.url)
+        val isDash = com.movime.hub.data.providers.JsCatalogBridge.isDashUrl(target.url)
         val isHls = !isDash && (
             target.kind == AnimeStreamKind.HLS ||
                 lowerUrl.contains(".m3u8") ||
@@ -582,7 +582,7 @@ class AnimeDownloadController private constructor(private val appContext: Contex
 
         // 2. Check HLS master playlist for REAL available resolutions and bandwidths
         val lowerUrl = targetStream.url.lowercase(Locale.US)
-        val isDash = com.movime.hub.data.moviebox.MovieBoxAdapt.isDashUrl(targetStream.url)
+        val isDash = com.movime.hub.data.providers.JsCatalogBridge.isDashUrl(targetStream.url)
         val isHls = !isDash && (
             targetStream.kind == AnimeStreamKind.HLS ||
                 lowerUrl.contains(".m3u8") ||
@@ -809,7 +809,7 @@ class AnimeDownloadController private constructor(private val appContext: Contex
             AnimeIpv4DownloadDataSource.registerHeaders(chosenStream.url, headers)
 
             val lowerUrl = chosenStream.url.lowercase(Locale.US)
-            val isDash = com.movime.hub.data.moviebox.MovieBoxAdapt.isDashUrl(chosenStream.url)
+            val isDash = com.movime.hub.data.providers.JsCatalogBridge.isDashUrl(chosenStream.url)
             val isHls = !isDash && (
                 chosenStream.kind == AnimeStreamKind.HLS ||
                     lowerUrl.contains(".m3u8") ||
