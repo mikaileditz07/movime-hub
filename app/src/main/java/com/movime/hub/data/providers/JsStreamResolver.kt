@@ -9,21 +9,25 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Resolves streams across **all** synced embedded scripts concurrently in parallel
- * (`async`/`awaitAll` on `Dispatchers.IO`). Streams incremental results via
- * [onPartialStreamsReady] (and [onFirstStreamReady]) as each provider finishes so the
- * Play Source sheet populates immediately instead of waiting on slow/dead providers.
+ * (`async`/`awaitAll` on `Dispatchers.IO`, bounded by a semaphore to keep memory and CPU
+ * smooth on mobile devices). Streams incremental results via [onPartialStreamsReady]
+ * (and [onFirstStreamReady]) as each provider finishes so the Play Source sheet populates
+ * immediately instead of waiting on slow/dead providers.
  */
 object JsStreamResolver {
 
-    const val PER_PROVIDER_TIMEOUT_MS = 9_500L
-    const val MOVIEBOX_TIMEOUT_MS = 12_000L
+    const val PER_PROVIDER_TIMEOUT_MS = 8_500L
+    const val MOVIEBOX_TIMEOUT_MS = 11_000L
+    private const val MAX_CONCURRENT_JS_VMS = 4
 
     suspend fun resolveInParallel(
         queryTitle: String,
@@ -49,15 +53,15 @@ object JsStreamResolver {
         }
         if (allProviders.isEmpty()) return@withContext emptyList()
 
-        // Order preferred providers first when launching coroutines, while running ALL concurrently
+        // Order preferred providers first when acquiring VM permits, while executing concurrently
         val orderedProviders = allProviders.sortedBy { loaded ->
             val id = loaded.entry.id.lowercase()
             when {
                 isMovie || isWebSeries -> when (id) {
                     "movieboxwatch" -> 0
                     "hdhub4u" -> 1
-                    "hdplay4u" -> 2
-                    "moviesdrive" -> 3
+                    "moviesdrive" -> 2
+                    "hdplay4u" -> 3
                     "4khdhub" -> 4
                     "pvrplay" -> 5
                     else -> 10
@@ -75,50 +79,53 @@ object JsStreamResolver {
 
         val firstDelivered = AtomicBoolean(false)
         val collectorMutex = Mutex()
+        val vmSemaphore = Semaphore(MAX_CONCURRENT_JS_VMS)
         val collected = mutableListOf<AnimeStream>()
 
         val nestedResults = coroutineScope {
             orderedProviders.map { loaded ->
                 async(Dispatchers.IO) {
-                    val timeoutMs = if (loaded.entry.id.equals("movieboxwatch", ignoreCase = true)) {
-                        MOVIEBOX_TIMEOUT_MS
-                    } else {
-                        PER_PROVIDER_TIMEOUT_MS
-                    }
-                    val resolved = try {
-                        withTimeoutOrNull(timeoutMs) {
-                            JsProviderRuntime.searchAndResolveStreams(
-                                loaded = loaded,
-                                queryTitle = queryTitle,
-                                seasonNumber = seasonNumber,
-                                episodeNumber = episodeNumber,
-                                isMovie = isMovie,
-                                altTitles = altTitles,
-                                expectedYear = expectedYear,
-                                expectedRuntimeMin = expectedRuntimeMin,
-                                imdbId = imdbId,
-                                tmdbId = tmdbId,
-                                expectedIsAnimation = expectedIsAnimation
-                            )
-                        }.orEmpty()
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Throwable) {
-                        emptyList()
-                    }
+                    vmSemaphore.withPermit {
+                        val timeoutMs = if (loaded.entry.id.equals("movieboxwatch", ignoreCase = true)) {
+                            MOVIEBOX_TIMEOUT_MS
+                        } else {
+                            PER_PROVIDER_TIMEOUT_MS
+                        }
+                        val resolved = try {
+                            withTimeoutOrNull(timeoutMs) {
+                                JsProviderRuntime.searchAndResolveStreams(
+                                    loaded = loaded,
+                                    queryTitle = queryTitle,
+                                    seasonNumber = seasonNumber,
+                                    episodeNumber = episodeNumber,
+                                    isMovie = isMovie,
+                                    altTitles = altTitles,
+                                    expectedYear = expectedYear,
+                                    expectedRuntimeMin = expectedRuntimeMin,
+                                    imdbId = imdbId,
+                                    tmdbId = tmdbId,
+                                    expectedIsAnimation = expectedIsAnimation
+                                )
+                            }.orEmpty()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
 
-                    val valid = resolved.filter { it.url.isNotBlank() || it.offlineDownloadId.isNotBlank() }
-                    if (valid.isNotEmpty()) {
-                        val snapshot = collectorMutex.withLock {
-                            collected.addAll(valid)
-                            sortStreamsByBestPriority(collected.distinctBy { it.url.trimEnd('/') })
+                        val valid = resolved.filter { it.url.isNotBlank() || it.offlineDownloadId.isNotBlank() }
+                        if (valid.isNotEmpty()) {
+                            val snapshot = collectorMutex.withLock {
+                                collected.addAll(valid)
+                                sortStreamsByBestPriority(collected.distinctBy { it.url.trimEnd('/') })
+                            }
+                            if (valid.any { it.kind != AnimeStreamKind.EMBED } && firstDelivered.compareAndSet(false, true)) {
+                                onFirstStreamReady?.invoke(snapshot)
+                            }
+                            onPartialStreamsReady?.invoke(snapshot)
                         }
-                        if (valid.any { it.kind != AnimeStreamKind.EMBED } && firstDelivered.compareAndSet(false, true)) {
-                            onFirstStreamReady?.invoke(snapshot)
-                        }
-                        onPartialStreamsReady?.invoke(snapshot)
+                        valid
                     }
-                    valid
                 }
             }.awaitAll()
         }

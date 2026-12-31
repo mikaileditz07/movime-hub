@@ -292,16 +292,16 @@ object JsProviderRuntime {
 
                 // Reject heavily padded unrelated titles
                 const extraWords = ct.length - qt.length;
-                if (extraWords > 3 && cNorm.indexOf(qNorm) !== 0) continue;
+                if (extraWords > 5 && cNorm.indexOf(qNorm) !== 0) continue;
 
-                if (cNorm.indexOf(qNorm) === 0 && extraWords <= 2) {
-                  bestTitleScore = Math.max(bestTitleScore, 95 - (extraWords * 5));
+                if (cNorm.indexOf(qNorm) === 0 && extraWords <= 3) {
+                  bestTitleScore = Math.max(bestTitleScore, 95 - (extraWords * 4));
                 } else {
-                  bestTitleScore = Math.max(bestTitleScore, 80 - Math.max(0, extraWords) * 6);
+                  bestTitleScore = Math.max(bestTitleScore, 82 - Math.max(0, extraWords) * 4);
                 }
               }
 
-              if (bestTitleScore < 72) return -1;
+              if (bestTitleScore < 68) return -1;
               const typeBonus = (wantMovie && isCandMovie) || (!wantMovie && isCandSeries) ? 10 : 0;
               return bestTitleScore + yearScore + typeBonus;
             }
@@ -323,8 +323,17 @@ object JsProviderRuntime {
               }
 
               const eps = Array.isArray(details.episodes) ? details.episodes : [];
+              const dType = String(dItem.type || details.type || "").toLowerCase();
+              const isExplicitSeries = dType === "series" || dType === "tv" || dType === "show" || dType === "anime_series";
               if (wantMovie) {
-                if (eps.length > 1) return null;
+                if (isExplicitSeries && eps.length > 2) return null;
+                if (!isExplicitSeries && eps.length > 8) return null;
+                const hasEpisodeMarkers = eps.length > 1 && eps.some(function (ep) {
+                  const sn = Number(ep && (ep.seasonNumber || ep.season) || 0);
+                  const en = Number(ep && (ep.number || ep.ep || ep.episode) || 0);
+                  return sn >= 1 && en >= 2;
+                });
+                if (hasEpisodeMarkers && eps.length > 4) return null;
                 if (!wantIsAnim) {
                   if (hasAnimationGenre(dItem) || BAD_MOVIE_RE.test(dTitle)) return null;
                 }

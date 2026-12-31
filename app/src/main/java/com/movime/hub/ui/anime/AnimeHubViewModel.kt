@@ -1632,6 +1632,8 @@ class AnimeHubViewModel(
             val targetIdx = if (st.playingEpIndex in eps.indices) st.playingEpIndex else 0
             if (eps.isNotEmpty()) {
                 selectEpisode(targetIdx)
+            } else {
+                resolveDirectStreamsForCurrentTitle()
             }
         }
     }
@@ -1643,6 +1645,66 @@ class AnimeHubViewModel(
         _detailState.update { it.copy(showPlaySourceSheet = true, isPlayerExpanded = false) }
         if (!sameEpisode || (st.streams.isEmpty() && !st.isResolvingStream)) {
             selectEpisode(epIndex)
+        }
+    }
+
+    private fun resolveDirectStreamsForCurrentTitle() {
+        val st = _detailState.value
+        val queryTitle = st.cleanTitle.ifBlank { st.rawPostTitle }
+        if (queryTitle.isBlank()) return
+        streamJob?.cancel()
+        val isWebSeriesEntry = st.entry?.isWebSeries == true
+        val expectedYearVal = st.entry?.meta?.year.orEmpty()
+        val expectedRuntimeVal = st.entry?.meta?.runtimeMinutes ?: 0
+        val expectedImdbVal = st.entry?.meta?.imdbId.orEmpty()
+        val expectedIsAnimVal = !isWebSeriesEntry && (
+            (st.entry?.meta?.anilistId ?: 0) > 0 ||
+                st.entry?.meta?.genres?.any {
+                    it.equals("Animation", ignoreCase = true) || it.equals("Anime", ignoreCase = true)
+                } == true
+            )
+        _detailState.update {
+            it.copy(
+                isResolvingStream = true,
+                playerStatusMessage = if (st.isMovie) "Finding movie streams…" else "Finding streams…"
+            )
+        }
+        streamJob = viewModelScope.launch {
+            val finalStreams = try {
+                com.movime.hub.data.providers.JsStreamResolver.resolveInParallel(
+                    queryTitle = queryTitle,
+                    seasonNumber = st.playingSeasonNum.coerceAtLeast(1),
+                    episodeNumber = (st.playingEpIndex + 1).coerceAtLeast(1),
+                    isMovie = st.isMovie,
+                    isWebSeries = isWebSeriesEntry,
+                    altTitles = st.entry?.allSearchTitles.orEmpty(),
+                    expectedYear = expectedYearVal,
+                    expectedRuntimeMin = expectedRuntimeVal,
+                    imdbId = expectedImdbVal,
+                    expectedIsAnimation = expectedIsAnimVal,
+                    onPartialStreamsReady = { snapshot ->
+                        _detailState.update { cur ->
+                            cur.copy(
+                                streams = snapshot,
+                                isResolvingStream = true,
+                                playerStatusMessage = ""
+                            )
+                        }
+                    }
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            _detailState.update { cur ->
+                cur.copy(
+                    streams = finalStreams,
+                    isResolvingStream = false,
+                    activeStreamIndex = 0,
+                    playerStatusMessage = if (finalStreams.isEmpty()) "No streams available right now" else ""
+                )
+            }
         }
     }
 
@@ -1660,6 +1722,8 @@ class AnimeHubViewModel(
             val targetIdx = if (st.playingEpIndex in eps.indices) st.playingEpIndex else 0
             if (eps.isNotEmpty()) {
                 selectEpisode(targetIdx)
+            } else {
+                resolveDirectStreamsForCurrentTitle()
             }
         }
         _detailState.update {
@@ -1688,8 +1752,8 @@ class AnimeHubViewModel(
             val targetIdx = if (st.playingEpIndex in eps.indices) st.playingEpIndex else 0
             val resumeMs = maxOf(latestPlaybackPositionMs, st.savedPlaybackPositionMs)
             selectEpisodeInternal(seasonNum = targetSeason, epIndex = targetIdx, initialResumeMs = resumeMs)
-        } else if (st.entry != null) {
-            openDetail(st.entry)
+        } else {
+            resolveDirectStreamsForCurrentTitle()
         }
     }
 

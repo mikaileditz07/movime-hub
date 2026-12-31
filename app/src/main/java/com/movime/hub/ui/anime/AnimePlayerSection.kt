@@ -701,6 +701,9 @@ fun AnimePlayerStage(
                         stream = effectiveDirectStream,
                         headerTitle = headerTitle,
                         headerSubtitle = headerSubtitle,
+                        mediaTitle = detailState.cleanTitle.ifBlank { detailState.rawPostTitle },
+                        imdbId = detailState.entry?.meta?.imdbId.orEmpty(),
+                        playingEpNum = activeEpNum,
                         isMovie = detailState.isMovie,
                         isFullscreen = isFullscreen,
                         isPipMode = isPipMode,
@@ -1051,6 +1054,9 @@ private fun LumiNativeProVideoPlayer(
     stream: SniffedVideoStream,
     headerTitle: String,
     headerSubtitle: String,
+    mediaTitle: String = "",
+    imdbId: String = "",
+    playingEpNum: Int = 1,
     isMovie: Boolean = false,
     isFullscreen: Boolean,
     isPipMode: Boolean = false,
@@ -1982,6 +1988,8 @@ private fun LumiNativeProVideoPlayer(
                     view.requestLayout()
                 }
                 view.subtitleView?.let { sv ->
+                    val chosenTypeface = com.movime.hub.data.subtitles.SubtitleFontGallery
+                        .getCachedTypeface(context, subtitleStyleConfig.fontId)
                     sv.setApplyEmbeddedStyles(false)
                     sv.setApplyEmbeddedFontSizes(false)
                     sv.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleStyleConfig.fontSizeSp)
@@ -1993,7 +2001,7 @@ private fun LumiNativeProVideoPlayer(
                             android.graphics.Color.TRANSPARENT,
                             CaptionStyleCompat.EDGE_TYPE_OUTLINE,
                             android.graphics.Color.BLACK,
-                            null
+                            chosenTypeface
                         )
                     )
                 }
@@ -3059,6 +3067,11 @@ private fun LumiNativeProVideoPlayer(
                 subtitleLabels = subLabels,
                 selectedSubtitleIndex = activeSubIdx,
                 styleConfig = subtitleStyleConfig,
+                mediaTitle = mediaTitle.ifBlank { headerTitle },
+                imdbId = imdbId,
+                isMovie = isMovie,
+                seasonNum = playingSeasonNum,
+                epNum = playingEpNum,
                 onSelectSubtitle = { idx ->
                     if (idx < 0) {
                         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
@@ -3082,6 +3095,44 @@ private fun LumiNativeProVideoPlayer(
                                 isSubtitleDisabled = false
                             }
                         }
+                    }
+                },
+                onOnlineSubtitleSelected = { item ->
+                    runCatching {
+                        val subUri = Uri.parse(item.url)
+                        val lower = item.url.lowercase(Locale.US)
+                        val subCfg = MediaItem.SubtitleConfiguration.Builder(subUri)
+                            .setMimeType(
+                                if (lower.contains(".vtt"))
+                                    androidx.media3.common.MimeTypes.TEXT_VTT
+                                else
+                                    androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
+                            )
+                            .setLanguage(item.languageCode.ifBlank { "en" })
+                            .setLabel(item.label)
+                            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                            .build()
+                        val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        val curItem = exoPlayer.currentMediaItem ?: return@runCatching
+                        val existing = curItem.localConfiguration?.subtitleConfigurations.orEmpty()
+                            .filterNot { it.uri == subUri }
+                        val updatedItem = curItem.buildUpon()
+                            .setSubtitleConfigurations(existing + subCfg)
+                            .build()
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setPreferredTextLanguage(item.languageCode.ifBlank { "en" })
+                            .build()
+                        exoPlayer.setMediaItem(updatedItem, curPos)
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
+                        isSubtitleDisabled = false
+                        android.widget.Toast.makeText(
+                            context,
+                            "Loaded ${item.label}",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
                     }
                 },
                 onLocalSubtitlePicked = { uri ->

@@ -8,8 +8,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
@@ -42,32 +46,40 @@ import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SubtitlesOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.movime.hub.data.subtitles.OnlineSubtitleFetcher
+import com.movime.hub.data.subtitles.OnlineSubtitleItem
+import com.movime.hub.data.subtitles.SubtitleFontGallery
 import com.movime.hub.model.AnimeSeason
 import com.movime.hub.model.AnimeStream
 import com.movime.hub.model.AnimeStreamKind
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -77,7 +89,8 @@ data class SubtitleStyleConfig(
     val fontSizeSp: Float = 18f,
     val bottomPaddingFraction: Float = 0.08f,
     val bgOpacity: Float = 0.55f,
-    val textColor: Color = Color.White
+    val textColor: Color = Color.White,
+    val fontId: String = "default"
 )
 
 private val JUNK_EP_TITLE_REGEX = Regex(
@@ -418,21 +431,33 @@ fun PlayerAudioOnlyDrawer(
 
 /**
  * 2-tab Subtitle Studio side drawer:
- * 1. `Tracks & Online`: Off, embedded/loaded tracks, local `.srt`/`.vtt` picker.
- * 2. `Style & Position`: Font Size, Vertical Position (Up/Down), Background Opacity, Text Color presets.
+ * 1. `Tracks & Online`: Off, embedded/loaded tracks, online subtitle search/fetch (OpenSubtitles public), local `.srt`/`.vtt` picker.
+ * 2. `Style & Position`: Font Gallery (7 fonts incl. bundled Bangla `Li Jashir`), slim sliders for Font Size, Vertical Position, Background Opacity, and Text Color presets.
  */
 @Composable
 fun PlayerSubtitleStudioDrawer(
     subtitleLabels: List<String>,
     selectedSubtitleIndex: Int, // -1 = Off
     styleConfig: SubtitleStyleConfig,
+    mediaTitle: String = "",
+    imdbId: String = "",
+    isMovie: Boolean = true,
+    seasonNum: Int = 1,
+    epNum: Int = 1,
     onSelectSubtitle: (Int) -> Unit,
+    onOnlineSubtitleSelected: (OnlineSubtitleItem) -> Unit = {},
     onLocalSubtitlePicked: (Uri) -> Unit,
     onStyleChanged: (SubtitleStyleConfig) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Tracks & Online, 1 = Style & Position
+    var onlineSubs by remember(mediaTitle, seasonNum, epNum) { mutableStateOf<List<OnlineSubtitleItem>>(emptyList()) }
+    var isFetchingOnline by remember { mutableStateOf(false) }
+    var onlineError by remember { mutableStateOf("") }
+    var loadingFontId by remember { mutableStateOf<String?>(null) }
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -453,7 +478,7 @@ fun PlayerSubtitleStudioDrawer(
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
             modifier = Modifier
                 .fillMaxHeight()
-                .widthIn(min = 300.dp, max = 380.dp)
+                .widthIn(min = 300.dp, max = 390.dp)
                 .align(Alignment.CenterEnd)
                 .clickable(enabled = false) {}
         ) {
@@ -631,7 +656,101 @@ fun PlayerSubtitleStudioDrawer(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        // Online Subtitles Section
+                        OutlinedButton(
+                            onClick = {
+                                if (isFetchingOnline) return@OutlinedButton
+                                isFetchingOnline = true
+                                onlineError = ""
+                                scope.launch {
+                                    val found = OnlineSubtitleFetcher.fetchSubtitles(
+                                        title = mediaTitle,
+                                        imdbIdHint = imdbId,
+                                        isMovie = isMovie,
+                                        seasonNumber = seasonNum,
+                                        episodeNumber = epNum
+                                    )
+                                    onlineSubs = found
+                                    if (found.isEmpty()) onlineError = "No online subtitles found."
+                                    isFetchingOnline = false
+                                }
+                            },
+                            border = BorderStroke(1.dp, Color(0xFF22C55E).copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isFetchingOnline) {
+                                CircularProgressIndicator(
+                                    color = Color(0xFF22C55E),
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudDownload,
+                                    contentDescription = null,
+                                    tint = Color(0xFF86EFAC),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (isFetchingOnline) "Searching subtitles…" else "Find Online Subtitles",
+                                color = Color(0xFF86EFAC),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        if (onlineError.isNotBlank()) {
+                            Text(
+                                text = onlineError,
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                        }
+
+                        onlineSubs.forEach { item ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White.copy(alpha = 0.06f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onOnlineSubtitleSelected(item)
+                                        onDismiss()
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = item.label,
+                                        color = Color.White,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "Use",
+                                        color = Color(0xFF22C55E),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
 
                         OutlinedButton(
                             onClick = { filePicker.launch(arrayOf("*/*")) },
@@ -661,57 +780,135 @@ fun PlayerSubtitleStudioDrawer(
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
                     ) {
-                        Column {
+                        // Font Gallery (7 curated fonts incl. user's bundled Bangla font)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Font Gallery",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(SubtitleFontGallery.options) { fontOpt ->
+                                    val chosen = styleConfig.fontId == fontOpt.id
+                                    var previewFamily by remember(fontOpt.id) {
+                                        mutableStateOf(
+                                            SubtitleFontGallery.getCachedTypeface(context, fontOpt.id)
+                                                ?.let { FontFamily(it) }
+                                                ?: FontFamily.Default
+                                        )
+                                    }
+                                    LaunchedEffect(fontOpt.id) {
+                                        if (fontOpt.assetPath != null || SubtitleFontGallery.getCachedTypeface(context, fontOpt.id) != null) {
+                                            SubtitleFontGallery.getCachedTypeface(context, fontOpt.id)?.let {
+                                                previewFamily = FontFamily(it)
+                                            }
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (chosen) Color(0xFF22C55E).copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (chosen) Color(0xFF22C55E).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.12f)
+                                        ),
+                                        modifier = Modifier
+                                            .width(96.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                onStyleChanged(styleConfig.copy(fontId = fontOpt.id))
+                                                if (fontOpt.downloadUrl != null &&
+                                                    SubtitleFontGallery.getCachedTypeface(context, fontOpt.id) == null
+                                                ) {
+                                                    loadingFontId = fontOpt.id
+                                                    scope.launch {
+                                                        val tf = SubtitleFontGallery.loadOrDownloadTypeface(context, fontOpt.id)
+                                                        previewFamily = FontFamily(tf)
+                                                        loadingFontId = null
+                                                        onStyleChanged(styleConfig.copy(fontId = fontOpt.id))
+                                                    }
+                                                }
+                                            }
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                                        ) {
+                                            if (loadingFontId == fontOpt.id) {
+                                                CircularProgressIndicator(
+                                                    color = Color(0xFF22C55E),
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = fontOpt.previewSample,
+                                                    color = if (chosen) Color(0xFF86EFAC) else Color.White,
+                                                    fontSize = 14.sp,
+                                                    fontFamily = previewFamily,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                            Text(
+                                                text = fontOpt.displayName,
+                                                color = Color.White.copy(alpha = 0.58f),
+                                                fontSize = 9.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Ultra-slim Font Size slider
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Font Size · ${styleConfig.fontSizeSp.roundToInt()}sp",
                                 color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            Slider(
+                            SlimStudioSlider(
                                 value = styleConfig.fontSizeSp,
-                                onValueChange = { onStyleChanged(styleConfig.copy(fontSizeSp = it)) },
                                 valueRange = 12f..32f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color(0xFF22C55E),
-                                    activeTrackColor = Color(0xFF22C55E)
-                                )
+                                onValueChange = { onStyleChanged(styleConfig.copy(fontSizeSp = it)) }
                             )
                         }
 
-                        Column {
+                        // Ultra-slim Vertical Position slider
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Vertical Position (Up / Down)",
                                 color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            Slider(
+                            SlimStudioSlider(
                                 value = styleConfig.bottomPaddingFraction,
-                                onValueChange = { onStyleChanged(styleConfig.copy(bottomPaddingFraction = it)) },
                                 valueRange = 0.02f..0.35f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color(0xFF22C55E),
-                                    activeTrackColor = Color(0xFF22C55E)
-                                )
+                                onValueChange = { onStyleChanged(styleConfig.copy(bottomPaddingFraction = it)) }
                             )
                         }
 
-                        Column {
+                        // Ultra-slim Background Opacity slider
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Background Opacity · ${(styleConfig.bgOpacity * 100).roundToInt()}%",
                                 color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            Slider(
+                            SlimStudioSlider(
                                 value = styleConfig.bgOpacity,
-                                onValueChange = { onStyleChanged(styleConfig.copy(bgOpacity = it)) },
                                 valueRange = 0f..0.95f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color(0xFF22C55E),
-                                    activeTrackColor = Color(0xFF22C55E)
-                                )
+                                onValueChange = { onStyleChanged(styleConfig.copy(bgOpacity = it)) }
                             )
                         }
 
@@ -732,11 +929,11 @@ fun PlayerSubtitleStudioDrawer(
                                     val chosen = styleConfig.textColor == col
                                     Box(
                                         modifier = Modifier
-                                            .size(28.dp)
+                                            .size(24.dp)
                                             .clip(CircleShape)
                                             .background(col)
                                             .border(
-                                                width = if (chosen) 2.5.dp else 1.dp,
+                                                width = if (chosen) 2.dp else 1.dp,
                                                 color = if (chosen) Color.White else Color.White.copy(alpha = 0.35f),
                                                 shape = CircleShape
                                             )
@@ -761,6 +958,69 @@ fun PlayerSubtitleStudioDrawer(
                 }
             }
         }
+    }
+}
+
+/**
+ * Ultra-slim 3.dp track slider with crisp 12.dp circular thumb for Subtitle Studio controls.
+ */
+@Composable
+private fun SlimStudioSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val thumbSize = 12.dp
+
+    BoxWithConstraints(
+        contentAlignment = Alignment.CenterStart,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(26.dp)
+            .pointerInput(valueRange) {
+                detectTapGestures { offset ->
+                    val w = size.width.coerceAtLeast(1).toFloat()
+                    val f = (offset.x / w).coerceIn(0f, 1f)
+                    onValueChange(valueRange.start + f * span)
+                }
+            }
+            .pointerInput(valueRange) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val w = size.width.coerceAtLeast(1).toFloat()
+                    val f = (change.position.x / w).coerceIn(0f, 1f)
+                    onValueChange(valueRange.start + f * span)
+                }
+            }
+    ) {
+        val thumbOffset = ((maxWidth - thumbSize) * fraction).coerceAtLeast(0.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.White.copy(alpha = 0.22f))
+        )
+        if (fraction > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFF22C55E))
+            )
+        }
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(thumbSize)
+                .clip(CircleShape)
+                .background(Color.White)
+                .border(1.5.dp, Color(0xFF22C55E), CircleShape)
+        )
     }
 }
 

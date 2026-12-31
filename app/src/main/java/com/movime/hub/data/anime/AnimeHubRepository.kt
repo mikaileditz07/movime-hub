@@ -1705,39 +1705,50 @@ class AnimeHubRepository(
             entry.isWebSeries ||
             (entry.isMovie && (entry.meta?.anilistId ?: 0) == 0)
         if (preferHdHub) {
-            val mbMatch = withTimeoutOrNull(6500L) {
-                selectBestStrictMatch(
-                    queryTitle = queryTitle,
-                    candidates = JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, queryTitle),
-                    expectedYear = expectedYear,
-                    isMovie = entry.isMovie
-                )
+            val (mbMatch, hdMatch) = coroutineScope {
+                val mbDef = async {
+                    withTimeoutOrNull(5500L) {
+                        selectBestStrictMatch(
+                            queryTitle = queryTitle,
+                            candidates = JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, queryTitle),
+                            expectedYear = expectedYear,
+                            isMovie = entry.isMovie
+                        )
+                    }
+                }
+                val hdDef = async {
+                    withTimeoutOrNull(5000L) {
+                        selectBestStrictMatch(
+                            queryTitle = queryTitle,
+                            candidates = hdHub4uScraper.searchMoviesAndSeries(queryTitle),
+                            expectedYear = expectedYear,
+                            isMovie = entry.isMovie
+                        )
+                    }
+                }
+                mbDef.await() to hdDef.await()
             }
-            if (mbMatch != null) {
-                val allExtras = (listOf(currentUrl) + currentExtras).filter { it.isNotBlank() && it != mbMatch.url }.distinct()
-                return@withContext Pair(mbMatch.url, allExtras)
+            val chosen = mbMatch ?: hdMatch
+            if (chosen != null) {
+                val allExtras = buildList {
+                    if (currentUrl.isNotBlank() && currentUrl != chosen.url) add(currentUrl)
+                    currentExtras.forEach { if (it.isNotBlank() && it != chosen.url) add(it) }
+                    if (mbMatch != null && hdMatch != null && hdMatch.url != chosen.url) add(hdMatch.url)
+                }.distinct()
+                return@withContext Pair(chosen.url, allExtras)
             }
-            val hdMatch = withTimeoutOrNull(6500L) {
-                selectBestStrictMatch(
-                    queryTitle = queryTitle,
-                    candidates = hdHub4uScraper.searchMoviesAndSeries(queryTitle),
-                    expectedYear = expectedYear,
-                    isMovie = entry.isMovie
-                )
-            }
-            if (hdMatch != null) {
-                val allExtras = (listOf(currentUrl) + currentExtras).filter { it.isNotBlank() && it != hdMatch.url }.distinct()
-                return@withContext Pair(hdMatch.url, allExtras)
-            }
+            return@withContext Pair(currentUrl, currentExtras)
         }
-        val bestMatch = unifiedMerger.findBestPlayableByTitle(queryTitle, entry.allSearchTitles)
+        val bestMatch = withTimeoutOrNull(6500L) {
+            unifiedMerger.findBestPlayableByTitle(queryTitle, entry.allSearchTitles)
+        }
         if (bestMatch != null) {
             val allExtras = (listOf(currentUrl) + currentExtras + bestMatch.extraSourceUrls)
                 .filter { it.isNotBlank() && it != bestMatch.url }
                 .distinct()
             Pair(bestMatch.url, allExtras)
         } else {
-            val fallbackMb = withTimeoutOrNull(5500L) {
+            val fallbackMb = withTimeoutOrNull(5000L) {
                 selectBestStrictMatch(
                     queryTitle = queryTitle,
                     candidates = JsCatalogBridge.searchCatalogItems(JsCatalogBridge.MOVIEBOX_ID, queryTitle),
@@ -1748,19 +1759,7 @@ class AnimeHubRepository(
             if (fallbackMb != null) {
                 Pair(fallbackMb.url, currentExtras)
             } else {
-                val fallbackHd = withTimeoutOrNull(5500L) {
-                    selectBestStrictMatch(
-                        queryTitle = queryTitle,
-                        candidates = hdHub4uScraper.searchMoviesAndSeries(queryTitle),
-                        expectedYear = expectedYear,
-                        isMovie = entry.isMovie
-                    )
-                }
-                if (fallbackHd != null) {
-                    Pair(fallbackHd.url, currentExtras)
-                } else {
-                    Pair(currentUrl, currentExtras)
-                }
+                Pair(currentUrl, currentExtras)
             }
         }
     }
