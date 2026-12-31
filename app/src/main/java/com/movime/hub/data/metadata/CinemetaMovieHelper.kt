@@ -121,6 +121,38 @@ object CinemetaMovieHelper {
         val background: String
     )
 
+    suspend fun fetchCardInfo(
+        title: String,
+        isMovie: Boolean = true,
+        yearHint: String = ""
+    ): CinemetaMovieInfo? = withContext(Dispatchers.IO) {
+        val clean = cleanAnimeTitle(title)
+            .replace(Regex("""\(.*?\)"""), "")
+            .replace(Regex("""\[.*?]"""), "")
+            .trim()
+        if (clean.length < 2) return@withContext null
+
+        val primaryType = if (isMovie) "movie" else "series"
+        val cacheKey = "$primaryType|${clean.lowercase()}"
+        cache[cacheKey]?.let { if (it.poster.isNotBlank()) return@withContext it }
+
+        val cardKey = "card|$primaryType|${clean.lowercase()}"
+        cache[cardKey]?.let { return@withContext it }
+
+        val hit = searchImdbHit(primaryType, clean, yearHint)
+            ?: searchImdbHit(if (isMovie) "series" else "movie", clean, yearHint)
+            ?: return@withContext null
+
+        val card = CinemetaMovieInfo(
+            imdbId = hit.imdbId,
+            year = hit.year,
+            poster = hit.poster,
+            background = hit.background.ifBlank { hit.poster }
+        )
+        cache[cardKey] = card
+        card
+    }
+
     private fun searchImdbHit(type: String, cleanTitle: String, yearHint: String): SearchHit? {
         return runCatching {
             val enc = URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")
@@ -133,21 +165,34 @@ object CinemetaMovieHelper {
                 val body = resp.body?.string().orEmpty()
                 if (!body.trimStart().startsWith("{")) return null
                 val metas = JSONObject(body).optJSONArray("metas") ?: return null
-                var fallbackHit: SearchHit? = null
+                val normTarget = cleanTitle.trim().lowercase()
+                var bestHit: SearchHit? = null
+                var bestScore = -1
                 for (i in 0 until metas.length()) {
                     val m = metas.optJSONObject(i) ?: continue
                     val id = m.optString("id", "").trim()
                     if (!id.startsWith("tt")) continue
+                    val name = m.optString("name", "").trim()
+                    val normName = name.lowercase()
                     val yr = m.optString("releaseInfo", "").take(4)
                     val poster = m.optString("poster", "").trim()
                     val bg = m.optString("background", "").trim()
                     val hit = SearchHit(id, type, yr, poster, bg)
-                    if (fallbackHit == null) fallbackHit = hit
-                    if (yearHint.isNotBlank() && yr == yearHint.take(4)) {
-                        return hit
+                    var score = 0
+                    if (normName == normTarget) score += 100
+                    else if (normName.startsWith(normTarget)) score += 40
+                    else if (normName.contains(normTarget)) score += 20
+                    if (yearHint.isNotBlank() && yr == yearHint.take(4)) score += 50
+                    if (poster.isNotBlank()) score += 5
+                    // Prefer already-released titles over far-future entries
+                    val yrInt = yr.toIntOrNull()
+                    if (yrInt != null && yrInt <= 2025) score += 3
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestHit = hit
                     }
                 }
-                fallbackHit
+                bestHit
             }
         }.getOrNull()
     }

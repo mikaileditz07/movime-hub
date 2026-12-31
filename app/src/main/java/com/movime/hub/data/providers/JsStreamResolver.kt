@@ -79,13 +79,7 @@ object JsStreamResolver {
                     }
 
                     val hasDirect = resolved.any { it.kind != AnimeStreamKind.EMBED }
-                    val hasHindiOrMulti = resolved.any { st ->
-                        st.langs.size >= 2 ||
-                            st.langs.any { it.contains("hindi", ignoreCase = true) || it.contains("multi", ignoreCase = true) } ||
-                            st.label.contains("hindi", ignoreCase = true) ||
-                            st.label.contains("moviebox", ignoreCase = true)
-                    }
-                    if (hasDirect && hasHindiOrMulti && firstDelivered.compareAndSet(false, true)) {
+                    if (hasDirect && firstDelivered.compareAndSet(false, true)) {
                         onFirstStreamReady?.invoke(sortStreamsByHindiPriority(resolved))
                     }
                     resolved

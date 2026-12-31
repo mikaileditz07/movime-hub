@@ -1618,7 +1618,16 @@ class AnimeHubViewModel(
     }
 
     fun openPlaySourceSheet() {
+        val st = _detailState.value
         _detailState.update { it.copy(showPlaySourceSheet = true) }
+        if (st.streams.isEmpty() && !st.isResolvingStream && !st.isLoadingSeasons) {
+            val targetSeason = st.playingSeasonNum.coerceAtLeast(1)
+            val eps = st.seasonsMap[targetSeason]?.episodes.orEmpty()
+            val targetIdx = if (st.playingEpIndex in eps.indices) st.playingEpIndex else 0
+            if (eps.isNotEmpty()) {
+                selectEpisode(targetIdx)
+            }
+        }
     }
 
     fun dismissPlaySourceSheet() {

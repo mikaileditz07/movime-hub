@@ -308,7 +308,7 @@ object JsProviderRuntime {
             }
         """.trimIndent()
 
-        val evalOut = withTimeout(12_000L) {
+        val evalOut = withTimeout(18_000L) {
             quickJs(Dispatchers.IO) {
             memoryLimit = MAX_MEMORY_BYTES
             maxStackSize = MAX_STACK_BYTES

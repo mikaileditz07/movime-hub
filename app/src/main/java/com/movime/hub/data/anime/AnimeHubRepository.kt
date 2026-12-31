@@ -927,7 +927,7 @@ class AnimeHubRepository(
         // Resolve ALL category sections concurrently (hits prewarmed memory cache in 0ms for all curated titles!)
         val allCatsDeferred = activeCats.mapIndexed { idx, cat ->
             async {
-                withTimeoutOrNull(14_000L) {
+                withTimeoutOrNull(18_000L) {
                     resolveCategorySection(cat, maxItems = 8, categoryIndex = idx)
                 }
             }
@@ -1330,11 +1330,18 @@ class AnimeHubRepository(
                 }
                 val isLiveActionCatItem = item.isMovieHint || item.isSeriesHint
                 val metaRes = if (isLiveActionCatItem) {
-                    val cInfo = withTimeoutOrNull(4500L) {
-                        com.movime.hub.data.metadata.CinemetaMovieHelper.fetchInfo(
-                            title = item.rawTitle,
-                            isMovie = item.isMovieHint && !item.isSeriesHint
-                        )
+                    val cInfo = withTimeoutOrNull(9000L) {
+                        if (skipProviderSearch) {
+                            com.movime.hub.data.metadata.CinemetaMovieHelper.fetchCardInfo(
+                                title = item.rawTitle,
+                                isMovie = item.isMovieHint && !item.isSeriesHint
+                            )
+                        } else {
+                            com.movime.hub.data.metadata.CinemetaMovieHelper.fetchInfo(
+                                title = item.rawTitle,
+                                isMovie = item.isMovieHint && !item.isSeriesHint
+                            )
+                        }
                     }
                     val p = item.overridePoster.ifBlank { item.sitePoster }.ifBlank { cInfo?.poster.orEmpty() }
                     ResolvedAnimeMetadata(
@@ -1351,7 +1358,7 @@ class AnimeHubRepository(
                         backdropUrl = item.overrideBackdrop.ifBlank { cInfo?.background.orEmpty() }.ifBlank { p }
                     )
                 } else {
-                    withTimeoutOrNull(7500L) {
+                    withTimeoutOrNull(8500L) {
                         metadataService.resolveMetadataAndPoster(
                             rawTitle = item.rawTitle,
                             sitePoster = item.sitePoster,
@@ -1376,7 +1383,7 @@ class AnimeHubRepository(
                         resolvedSourceName = JsCatalogBridge.MOVIEBOX_SOURCE_NAME
                     }
                 }
-                if (resolvedPoster.isBlank() || (resolvedUrl.isBlank() && !item.isMovieHint && !item.isSeriesHint)) {
+                if (!skipProviderSearch && (resolvedPoster.isBlank() || (resolvedUrl.isBlank() && !item.isMovieHint && !item.isSeriesHint))) {
                     val scraperMatch = withTimeoutOrNull(4500L) {
                         unifiedMerger.findBestPlayableByTitle(item.rawTitle)
                     }
