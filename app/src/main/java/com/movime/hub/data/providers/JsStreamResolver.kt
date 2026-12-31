@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object JsStreamResolver {
 
-    const val PER_PROVIDER_TIMEOUT_MS = 10_000L
+    const val PER_PROVIDER_TIMEOUT_MS = 12_000L
     const val MOVIEBOX_TIMEOUT_MS = 15_000L
 
     suspend fun resolveInParallel(
@@ -29,19 +29,29 @@ object JsStreamResolver {
         isMovie: Boolean,
         isWebSeries: Boolean = false,
         altTitles: List<String> = emptyList(),
+        expectedYear: String = "",
+        expectedRuntimeMin: Int = 0,
+        imdbId: String = "",
+        tmdbId: String = "",
+        expectedIsAnimation: Boolean = false,
         onFirstStreamReady: ((List<AnimeStream>) -> Unit)? = null
     ): List<AnimeStream> = withContext(Dispatchers.IO) {
         val ctx = MovimeHubApp.appContext ?: return@withContext emptyList()
         val manager = JsProviderManager.getInstance(ctx)
+        var allProviders = manager.getActiveProviders(null)
+        if (allProviders.isEmpty()) {
+            withTimeoutOrNull(7_000L) { manager.syncNow(force = false) }
+            allProviders = manager.getActiveProviders(null)
+        }
+        if (allProviders.isEmpty()) return@withContext emptyList()
+
         val typeFilter = if (isMovie || isWebSeries) "movie" else "anime"
         val typedProviders = manager.getActiveProviders(typeFilter)
-        val allProviders = manager.getActiveProviders(null)
-        val providers = buildList {
+        val primaryProviders = buildList {
             if (isMovie || isWebSeries) {
                 allProviders.firstOrNull { it.entry.id.equals("movieboxwatch", ignoreCase = true) }?.let { add(it) }
                 typedProviders.forEach { p -> if (none { it.entry.id == p.entry.id }) add(p) }
             } else {
-                // Fast anime priority: AnimeSky + AnimeSalt + MovieBox (covers anime movies & Hindi dubs)
                 allProviders.firstOrNull { it.entry.id.equals("animesky", ignoreCase = true) }?.let { add(it) }
                 allProviders.firstOrNull { it.entry.id.equals("animesalt", ignoreCase = true) }?.let { add(it) }
                 allProviders.firstOrNull { it.entry.id.equals("movieboxwatch", ignoreCase = true) }?.let { add(it) }
@@ -49,47 +59,64 @@ object JsStreamResolver {
             }
             if (isEmpty()) addAll(allProviders)
         }
-        if (providers.isEmpty()) return@withContext emptyList()
 
         val firstDelivered = AtomicBoolean(false)
 
-        val batches = coroutineScope {
-            providers.map { loaded ->
-                async {
-                    val timeoutMs = if (loaded.entry.id.equals("movieboxwatch", ignoreCase = true)) {
-                        MOVIEBOX_TIMEOUT_MS
-                    } else {
-                        PER_PROVIDER_TIMEOUT_MS
-                    }
-                    val resolved = try {
-                        withTimeoutOrNull(timeoutMs) {
-                            JsProviderRuntime.searchAndResolveStreams(
-                                loaded = loaded,
-                                queryTitle = queryTitle,
-                                seasonNumber = seasonNumber,
-                                episodeNumber = episodeNumber,
-                                isMovie = isMovie,
-                                altTitles = altTitles
-                            )
-                        }.orEmpty()
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Throwable) {
-                        emptyList()
-                    }
+        suspend fun runBatch(batch: List<JsLoadedProvider>): List<AnimeStream> {
+            if (batch.isEmpty()) return emptyList()
+            val nested = coroutineScope {
+                batch.map { loaded ->
+                    async {
+                        val timeoutMs = if (loaded.entry.id.equals("movieboxwatch", ignoreCase = true)) {
+                            MOVIEBOX_TIMEOUT_MS
+                        } else {
+                            PER_PROVIDER_TIMEOUT_MS
+                        }
+                        val resolved = try {
+                            withTimeoutOrNull(timeoutMs) {
+                                JsProviderRuntime.searchAndResolveStreams(
+                                    loaded = loaded,
+                                    queryTitle = queryTitle,
+                                    seasonNumber = seasonNumber,
+                                    episodeNumber = episodeNumber,
+                                    isMovie = isMovie,
+                                    altTitles = altTitles,
+                                    expectedYear = expectedYear,
+                                    expectedRuntimeMin = expectedRuntimeMin,
+                                    imdbId = imdbId,
+                                    tmdbId = tmdbId,
+                                    expectedIsAnimation = expectedIsAnimation
+                                )
+                            }.orEmpty()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
 
-                    val hasDirect = resolved.any { it.kind != AnimeStreamKind.EMBED }
-                    if (hasDirect && firstDelivered.compareAndSet(false, true)) {
-                        onFirstStreamReady?.invoke(sortStreamsByHindiPriority(resolved))
+                        val hasDirect = resolved.any { it.kind != AnimeStreamKind.EMBED }
+                        if (hasDirect && firstDelivered.compareAndSet(false, true)) {
+                            onFirstStreamReady?.invoke(sortStreamsByHindiPriority(resolved))
+                        }
+                        resolved
                     }
-                    resolved
-                }
-            }.awaitAll()
+                }.awaitAll()
+            }
+            return nested.flatten()
+        }
+
+        val primaryStreams = runBatch(primaryProviders)
+        val hasPrimaryDirect = primaryStreams.any { it.kind != AnimeStreamKind.EMBED }
+        val fallbackStreams = if (!hasPrimaryDirect) {
+            val primaryIds = primaryProviders.map { it.entry.id.lowercase() }.toSet()
+            val remainingProviders = allProviders.filter { it.entry.id.lowercase() !in primaryIds }
+            runBatch(remainingProviders)
+        } else {
+            emptyList()
         }
 
         sortStreamsByHindiPriority(
-            batches
-                .flatten()
+            (primaryStreams + fallbackStreams)
                 .distinctBy { it.url.trimEnd('/') }
         )
     }

@@ -18,6 +18,8 @@ data class AnimeMeta(
     val format: String = "TV",
     val score: String = "",
     val year: String = "",
+    val runtimeMinutes: Int = 0,
+    val imdbId: String = "",
     val genres: List<String> = emptyList(),
     val overview: String = "",
     val cast: List<AnimeCharacterCast> = emptyList(),

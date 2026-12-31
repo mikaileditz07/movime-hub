@@ -12,8 +12,10 @@ import java.util.concurrent.ConcurrentHashMap
 
 data class CinemetaMovieInfo(
     val imdbId: String = "",
+    val title: String = "",
     val rating: String = "",
     val year: String = "",
+    val runtimeMinutes: Int = 0,
     val genres: List<String> = emptyList(),
     val synopsis: String = "",
     val cast: List<AnimeCharacterCast> = emptyList(),
@@ -208,9 +210,11 @@ object CinemetaMovieHelper {
                 val body = resp.body?.string().orEmpty()
                 if (!body.trimStart().startsWith("{")) return null
                 val meta = JSONObject(body).optJSONObject("meta") ?: return null
+                val canonicalTitle = meta.optString("name", "").trim()
                 val rating = meta.optString("imdbRating", "").trim()
                     .takeIf { it.isNotBlank() && it != "0" && it != "0.0" }.orEmpty()
                 val year = meta.optString("releaseInfo", meta.optString("year", "")).take(4)
+                val runtimeMinutes = parseRuntimeMinutes(meta.optString("runtime", ""))
                 val synopsis = meta.optString("description", "").trim()
                 val genres = buildList {
                     meta.optJSONArray("genres")?.let { arr ->
@@ -248,8 +252,10 @@ object CinemetaMovieHelper {
                 val background = meta.optString("background", "").trim()
                 CinemetaMovieInfo(
                     imdbId = imdbId,
+                    title = canonicalTitle,
                     rating = rating,
                     year = year,
+                    runtimeMinutes = runtimeMinutes,
                     genres = genres,
                     synopsis = synopsis,
                     cast = cast,
@@ -258,5 +264,19 @@ object CinemetaMovieHelper {
                 )
             }
         }.getOrNull()
+    }
+
+    private fun parseRuntimeMinutes(raw: String): Int {
+        val s = raw.lowercase().trim()
+        if (s.isBlank()) return 0
+        val hm = Regex("""(\d+)\s*h(?:ours?|rs?)?\s*(\d+)?\s*m?""").find(s)
+        if (hm != null) {
+            val h = hm.groupValues[1].toIntOrNull() ?: 0
+            val m = hm.groupValues[2].toIntOrNull() ?: 0
+            return h * 60 + m
+        }
+        val mm = Regex("""(\d+)\s*(?:min|mins|minute|minutes|m)\b""").find(s)
+        if (mm != null) return mm.groupValues[1].toIntOrNull() ?: 0
+        return s.filter { it.isDigit() }.toIntOrNull()?.takeIf { it in 1..600 } ?: 0
     }
 }

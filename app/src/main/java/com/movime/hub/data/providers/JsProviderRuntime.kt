@@ -75,7 +75,12 @@ object JsProviderRuntime {
         seasonNumber: Int,
         episodeNumber: Int,
         isMovie: Boolean,
-        altTitles: List<String> = emptyList()
+        altTitles: List<String> = emptyList(),
+        expectedYear: String = "",
+        expectedRuntimeMin: Int = 0,
+        imdbId: String = "",
+        tmdbId: String = "",
+        expectedIsAnimation: Boolean = false
     ): List<AnimeStream> = withContext(Dispatchers.IO) {
         val cleanQuery = queryTitle.trim()
         if (cleanQuery.isBlank()) return@withContext emptyList()
@@ -95,7 +100,12 @@ object JsProviderRuntime {
                     seasonNumber = seasonNumber.coerceAtLeast(1),
                     episodeNumber = episodeNumber.coerceAtLeast(1),
                     isMovie = isMovie,
-                    altTitles = altTitles
+                    altTitles = altTitles,
+                    expectedYear = expectedYear.filter { it.isDigit() }.take(4),
+                    expectedRuntimeMin = expectedRuntimeMin.coerceAtLeast(0),
+                    imdbId = imdbId.trim(),
+                    tmdbId = tmdbId.trim(),
+                    expectedIsAnimation = expectedIsAnimation
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -116,46 +126,282 @@ object JsProviderRuntime {
         seasonNumber: Int,
         episodeNumber: Int,
         isMovie: Boolean,
-        altTitles: List<String>
+        altTitles: List<String>,
+        expectedYear: String = "",
+        expectedRuntimeMin: Int = 0,
+        imdbId: String = "",
+        tmdbId: String = "",
+        expectedIsAnimation: Boolean = false
     ): List<AnimeStream> {
         val queryJson = JSONObject.quote(queryTitle)
-        val altJson = JSONArray(altTitles.distinct().take(4)).toString()
+        val altJson = JSONArray(
+            buildList {
+                add(queryTitle)
+                val stripped = queryTitle.replace(Regex("""[:\-–—]"""), " ").replace(Regex("""\s+"""), " ").trim()
+                if (stripped.isNotBlank()) add(stripped)
+                altTitles.forEach { if (it.isNotBlank()) add(it.trim()) }
+            }.distinctBy { it.lowercase(Locale.US) }.take(5)
+        ).toString()
+        val yearJson = JSONObject.quote(expectedYear)
+        val imdbJson = JSONObject.quote(imdbId)
+        val tmdbJson = JSONObject.quote(tmdbId)
         val actionJs = """
             const targetQuery = $queryJson;
             const altList = $altJson;
             const wantSeason = $seasonNumber;
             const wantEp = $episodeNumber;
             const wantMovie = ${if (isMovie) "true" else "false"};
+            const wantYearStr = $yearJson;
+            const wantYear = wantYearStr && /^\d{4}$/.test(wantYearStr) ? parseInt(wantYearStr, 10) : 0;
+            const wantRuntimeMin = $expectedRuntimeMin;
+            const wantImdb = String($imdbJson || "").trim().toLowerCase();
+            const wantTmdb = String($tmdbJson || "").trim();
+            const wantIsAnim = ${if (expectedIsAnimation) "true" else "false"};
+            const providerId = String((__p && __p.meta && __p.meta.id) || "").toLowerCase();
 
-            function norm(s) {
-              return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+            const NOISE_RE = /\b(hindi\s*dubbed|hindi|english|bengali|bangla|tamil|telugu|malayalam|kannada|season\s*\d+|s\d{1,2}|episode\s*\d+|ep\s*\d+|full\s*movie|watch\s*online|download|dual\s*audio|multi\s*audio|multi|org|esubs?|msubs?|web[\s\-]*dl|webrip|bluray|brrip|hdrip|hdtc|hdts|camrip|cam|pre[\s\-]*dvd|dvdscr|x264|x265|hevc|10bit|aac|av1|ddp?5\.1|480p|720p|1080p|2160p|4k|hd|fhd|imax|uncut|extended|remastered|hq|v[1-9])\b/gi;
+            const BAD_MOVIE_RE = /\b(cartoon|animated|lego|motion\s*comic|parody|spoof|trailer|teaser|clip|promo|recap|behind\s*the\s*scenes|making\s*of|featurette|preview|short\s*film|avengers\s*assemble|super\s*hero\s*squad|chhota\s*bheem)\b/i;
+
+            function extractYear(raw) {
+              const m = String(raw || "").match(/\b(19\d{2}|20\d{2})\b/);
+              return m ? parseInt(m[1], 10) : 0;
             }
 
-            function scoreTitle(query, candidate) {
-              const q = norm(query);
-              const c = norm(candidate);
-              if (!q || !c) return 0;
-              if (q === c) return 100;
-              if (c.indexOf(q) !== -1 || q.indexOf(c) !== -1) return 85;
-              const qt = q.split(/\s+/).filter(Boolean);
-              const ct = c.split(/\s+/).filter(Boolean);
-              if (!qt.length || !ct.length) return 0;
-              let hits = 0;
-              for (let i = 0; i < qt.length; i++) {
-                if (ct.indexOf(qt[i]) !== -1) hits++;
+            function stripYears(s) {
+              return String(s || "").replace(/\b(19\d{2}|20\d{2})\b/g, " ");
+            }
+
+            function normTitle(s) {
+              return stripYears(
+                String(s || "")
+                  .replace(/\[[^\]]*\]/g, " ")
+                  .replace(/\([^)]*\)/g, " ")
+                  .replace(NOISE_RE, " ")
+              )
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, " ")
+                .trim();
+            }
+
+            function parseDurationMinutes(raw) {
+              if (raw === null || raw === undefined) return 0;
+              if (typeof raw === "number") {
+                if (raw > 500) return Math.round(raw / 60); // seconds
+                return raw > 0 ? Math.round(raw) : 0;
               }
-              return Math.round((hits / qt.length) * 80);
+              const s = String(raw || "").toLowerCase().trim();
+              if (!s) return 0;
+              const hm = s.match(/(\d+)\s*h(?:ours?|rs?)?\s*(\d+)?\s*m?/);
+              if (hm) {
+                return (parseInt(hm[1], 10) || 0) * 60 + (parseInt(hm[2], 10) || 0);
+              }
+              const mm = s.match(/(\d+)\s*(?:min|mins|minute|minutes|m)\b/);
+              if (mm) return parseInt(mm[1], 10) || 0;
+              const num = parseInt(s, 10);
+              if (!isNaN(num)) {
+                if (num > 500) return Math.round(num / 60);
+                if (num > 0) return num;
+              }
+              return 0;
             }
 
-            const queries = [targetQuery];
+            function hasAnimationGenre(obj) {
+              if (!obj) return false;
+              const g = obj.genres || obj.genre;
+              if (Array.isArray(g)) {
+                for (let i = 0; i < g.length; i++) {
+                  const gs = String(g[i] || "").toLowerCase();
+                  if (gs.indexOf("animation") !== -1 || gs.indexOf("cartoon") !== -1 || gs === "anime") return true;
+                }
+              } else if (typeof g === "string") {
+                const gs = g.toLowerCase();
+                if (gs.indexOf("animation") !== -1 || gs.indexOf("cartoon") !== -1 || gs.indexOf("anime") !== -1) return true;
+              }
+              return false;
+            }
+
+            function getSeqTokens(tokens) {
+              const out = [];
+              for (let i = 0; i < tokens.length; i++) {
+                const t = tokens[i];
+                if (/^\d+$/.test(t) || t === "ii" || t === "iii" || t === "iv" || t === "v") {
+                  out.push(t);
+                }
+              }
+              return out.join(",");
+            }
+
+            function scoreCandidate(it, queries) {
+              if (!it || !it.url) return -1;
+              const rawTitle = String(it.title || it.name || "");
+              const rawUrl = String(it.url || "").toLowerCase();
+              const rawId = String(it.id || "").toLowerCase();
+
+              // Direct IMDB/TMDB ID match wins immediately
+              if (wantImdb && (rawId.indexOf(wantImdb) !== -1 || rawUrl.indexOf(wantImdb) !== -1)) {
+                return 500;
+              }
+              if (wantTmdb && (rawId === wantTmdb || rawId === ("movie_" + wantTmdb) || rawId === ("tv_" + wantTmdb) || rawUrl.indexOf("/" + wantTmdb) !== -1)) {
+                return 500;
+              }
+
+              const itType = String(it.type || "").toLowerCase();
+              const isCandSeries = itType === "series" || itType === "tv" || itType === "show" || itType === "anime_series" || itType === "episode" || itType === "season";
+              const isCandMovie = itType === "movie" || itType === "film";
+              if (wantMovie && isCandSeries) return -1;
+              if (!wantMovie && isCandMovie) return -1;
+
+              // Reject obvious cartoon/short/trailer titles for live-action movie queries
+              if (wantMovie && !wantIsAnim && BAD_MOVIE_RE.test(rawTitle)) return -1;
+
+              // Strict year check (±1 year tolerance when both years are known)
+              const candYear = extractYear(it.year) || extractYear(rawTitle);
+              let yearScore = 0;
+              if (wantYear > 0 && candYear > 0) {
+                const diff = Math.abs(candYear - wantYear);
+                if (diff > 1) return -1;
+                yearScore = diff === 0 ? 40 : 22;
+              }
+
+              const cNorm = normTitle(rawTitle);
+              if (!cNorm) return -1;
+              const ct = cNorm.split(/\s+/).filter(Boolean);
+              const cSeq = getSeqTokens(ct);
+
+              let bestTitleScore = -1;
+              for (let qi = 0; qi < queries.length; qi++) {
+                const qNorm = normTitle(queries[qi]);
+                if (!qNorm) continue;
+                if (cNorm === qNorm) {
+                  bestTitleScore = Math.max(bestTitleScore, 120);
+                  continue;
+                }
+                const qt = qNorm.split(/\s+/).filter(Boolean);
+                const qSeq = getSeqTokens(qt);
+                // Reject sequel/part number mismatch (e.g. "Dune" vs "Dune 2")
+                if (qSeq !== cSeq) continue;
+
+                // Require EVERY significant query token to appear in the candidate title
+                const sigQ = qt.filter(function (w) { return w.length >= 2 || /^\d+$/.test(w); });
+                if (!sigQ.length) continue;
+                let hits = 0;
+                for (let k = 0; k < sigQ.length; k++) {
+                  if (ct.indexOf(sigQ[k]) !== -1) hits++;
+                }
+                if (hits < sigQ.length) continue;
+
+                // Reject heavily padded unrelated titles
+                const extraWords = ct.length - qt.length;
+                if (extraWords > 3 && cNorm.indexOf(qNorm) !== 0) continue;
+
+                if (cNorm.indexOf(qNorm) === 0 && extraWords <= 2) {
+                  bestTitleScore = Math.max(bestTitleScore, 95 - (extraWords * 5));
+                } else {
+                  bestTitleScore = Math.max(bestTitleScore, 80 - Math.max(0, extraWords) * 6);
+                }
+              }
+
+              if (bestTitleScore < 72) return -1;
+              const typeBonus = (wantMovie && isCandMovie) || (!wantMovie && isCandSeries) ? 10 : 0;
+              return bestTitleScore + yearScore + typeBonus;
+            }
+
+            async function tryDetailsAndStreams(itemUrl, itemObj) {
+              let details = null;
+              try {
+                details = await __p.getDetails(itemUrl);
+              } catch (e) {
+                return null;
+              }
+              if (!details) return null;
+
+              const dItem = details.item || itemObj || {};
+              const dTitle = String(dItem.title || dItem.name || "");
+              const dYear = extractYear(dItem.year) || extractYear(dTitle) || extractYear(itemObj && itemObj.year);
+              if (wantYear > 0 && dYear > 0 && Math.abs(dYear - wantYear) > 1) {
+                return null;
+              }
+
+              const eps = Array.isArray(details.episodes) ? details.episodes : [];
+              if (wantMovie) {
+                if (eps.length > 1) return null;
+                if (!wantIsAnim) {
+                  if (hasAnimationGenre(dItem) || BAD_MOVIE_RE.test(dTitle)) return null;
+                }
+                const durMin = parseDurationMinutes(dItem.duration || dItem.runtime || details.duration || details.runtime);
+                if (durMin > 0) {
+                  if (wantRuntimeMin >= 60 && (durMin < 45 || durMin < Math.floor(wantRuntimeMin * 0.55))) {
+                    return null;
+                  }
+                  if (wantRuntimeMin === 0 && durMin < 45) {
+                    return null;
+                  }
+                }
+              }
+
+              let playUrl = "";
+              if (wantMovie || eps.length === 0) {
+                playUrl = (dItem && dItem.url) ? dItem.url : (eps[0] ? eps[0].url : itemUrl);
+              } else {
+                let match = null;
+                for (let i = 0; i < eps.length; i++) {
+                  const ep = eps[i];
+                  if (!ep || !ep.url) continue;
+                  const sn = Number(ep.seasonNumber || ep.season || 1);
+                  const en = Number(ep.number || ep.ep || ep.episode || (i + 1));
+                  if (sn === wantSeason && en === wantEp) {
+                    match = ep;
+                    break;
+                  }
+                }
+                if (!match) {
+                  for (let i = 0; i < eps.length; i++) {
+                    const ep = eps[i];
+                    if (!ep || !ep.url) continue;
+                    const en = Number(ep.number || ep.ep || ep.episode || (i + 1));
+                    if (en === wantEp) {
+                      match = ep;
+                      break;
+                    }
+                  }
+                }
+                playUrl = (match && match.url) ? match.url : (eps[0] && eps[0].url ? eps[0].url : "");
+              }
+
+              if (!playUrl) return null;
+
+              let stRes = null;
+              try {
+                stRes = await __p.getStreams(playUrl);
+              } catch (e) {
+                return null;
+              }
+              const streams = (stRes && Array.isArray(stRes.streams)) ? stRes.streams : (Array.isArray(stRes) ? stRes : []);
+              if (!streams.length) return null;
+              return streams;
+            }
+
+            // 1. Direct TMDB lookup for providers that natively address by TMDB ID (e.g., pvrplay)
+            if (wantTmdb && providerId === "pvrplay") {
+              const pvrBase = String((__p.meta && __p.meta.baseUrl) || "").replace(/\/+$/, "");
+              if (pvrBase) {
+                const directUrl = pvrBase + (wantMovie ? ("/movie/" + wantTmdb) : ("/tv/" + wantTmdb));
+                const directStreams = await tryDetailsAndStreams(directUrl, { url: directUrl, type: wantMovie ? "MOVIE" : "SERIES" });
+                if (directStreams && directStreams.length) return JSON.stringify(directStreams);
+              }
+            }
+
+            const queries = [];
             for (let i = 0; i < altList.length; i++) {
-              if (altList[i] && queries.indexOf(altList[i]) === -1) queries.push(altList[i]);
+              const q = String(altList[i] || "").trim();
+              if (q && queries.indexOf(q) === -1) queries.push(q);
             }
+            if (!queries.length && targetQuery) queries.push(targetQuery);
 
-            let bestItem = null;
-            let bestScore = 0;
+            const scoredPool = [];
+            const seenUrls = {};
 
-            for (let qi = 0; qi < Math.min(2, queries.length); qi++) {
+            for (let qi = 0; qi < Math.min(3, queries.length); qi++) {
               let sRes = null;
               try {
                 sRes = await __p.search(queries[qi], 1);
@@ -165,72 +411,27 @@ object JsProviderRuntime {
               const items = (sRes && Array.isArray(sRes.items)) ? sRes.items : (Array.isArray(sRes) ? sRes : []);
               for (let j = 0; j < items.length; j++) {
                 const it = items[j];
-                if (!it || !it.url) continue;
-                const baseSc = Math.max(
-                  scoreTitle(targetQuery, it.title || it.name || ""),
-                  scoreTitle(queries[qi], it.title || it.name || "")
-                );
-                const itType = String(it.type || "").toLowerCase();
-                const typeBonus = (wantMovie && itType === "movie") || (!wantMovie && itType && itType !== "movie") ? 10 : 0;
-                const sc = baseSc + typeBonus;
-                if (sc > bestScore) {
-                  bestScore = sc;
-                  bestItem = it;
+                if (!it || !it.url || seenUrls[it.url]) continue;
+                const sc = scoreCandidate(it, queries);
+                if (sc >= 72) {
+                  seenUrls[it.url] = true;
+                  scoredPool.push({ item: it, score: sc });
                 }
               }
-              if (bestScore >= 85) break;
+              if (scoredPool.some(function (x) { return x.score >= 150; })) break;
             }
 
-            if (!bestItem || bestScore < 45) return "[]";
+            scoredPool.sort(function (a, b) { return b.score - a.score; });
 
-            let details = null;
-            try {
-              details = await __p.getDetails(bestItem.url);
-            } catch (e) {
-              return "[]";
-            }
-            if (!details) return "[]";
-
-            const eps = Array.isArray(details.episodes) ? details.episodes : [];
-            let playUrl = "";
-            if (wantMovie || eps.length === 0) {
-              playUrl = (details.item && details.item.url) ? details.item.url : (eps[0] ? eps[0].url : bestItem.url);
-            } else {
-              let match = null;
-              for (let i = 0; i < eps.length; i++) {
-                const ep = eps[i];
-                if (!ep || !ep.url) continue;
-                const sn = Number(ep.seasonNumber || ep.season || 1);
-                const en = Number(ep.number || ep.ep || ep.episode || (i + 1));
-                if (sn === wantSeason && en === wantEp) {
-                  match = ep;
-                  break;
-                }
+            // Try top 4 strictly-matched candidates until one passes year/runtime/animation check & returns real streams
+            const limit = Math.min(4, scoredPool.length);
+            for (let ci = 0; ci < limit; ci++) {
+              const found = await tryDetailsAndStreams(scoredPool[ci].item.url, scoredPool[ci].item);
+              if (found && found.length) {
+                return JSON.stringify(found);
               }
-              if (!match) {
-                for (let i = 0; i < eps.length; i++) {
-                  const ep = eps[i];
-                  if (!ep || !ep.url) continue;
-                  const en = Number(ep.number || ep.ep || ep.episode || (i + 1));
-                  if (en === wantEp) {
-                    match = ep;
-                    break;
-                  }
-                }
-              }
-              playUrl = (match && match.url) ? match.url : (eps[0] && eps[0].url ? eps[0].url : "");
             }
-
-            if (!playUrl) return "[]";
-
-            let stRes = null;
-            try {
-              stRes = await __p.getStreams(playUrl);
-            } catch (e) {
-              return "[]";
-            }
-            const streams = (stRes && Array.isArray(stRes.streams)) ? stRes.streams : (Array.isArray(stRes) ? stRes : []);
-            return JSON.stringify(streams);
+            return "[]";
         """.trimIndent()
 
         val rawJson = evaluateProviderAction(

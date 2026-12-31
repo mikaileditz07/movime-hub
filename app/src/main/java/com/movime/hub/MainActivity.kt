@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
@@ -19,6 +20,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,7 +51,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,7 +64,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +84,8 @@ import com.movime.hub.ui.anime.AnimeHubScreen
 import com.movime.hub.ui.anime.AnimeHubViewModel
 import com.movime.hub.ui.anime.AnimeTextPrimary
 import com.movime.hub.ui.anime.AnimeTextSecondary
+import com.movime.hub.ui.anime.applyAnimeFullscreenMode
+import com.movime.hub.ui.anime.findActivity
 import com.movime.hub.ui.library.LibraryScreen
 import com.movime.hub.ui.notes.NotesScreen
 import com.movime.hub.ui.settings.SettingsScreen
@@ -85,6 +95,7 @@ import com.movime.hub.ui.theme.MovimeHubTheme
 import com.movime.hub.ui.theme.PitchBlack
 import com.movime.hub.ui.theme.SpecularGlassBorderBrush
 import com.movime.hub.ui.theme.liquidGlassTouchFeedback
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -106,6 +117,9 @@ private fun MovimeHubRoot(
     animeViewModel: AnimeHubViewModel = viewModel()
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val uiState by animeViewModel.uiState.collectAsStateWithLifecycle()
     val detailState by animeViewModel.detailState.collectAsStateWithLifecycle()
 
@@ -113,6 +127,26 @@ private fun MovimeHubRoot(
     var libraryTab by remember { mutableStateOf(AnimeLibraryTab.SAVED) }
     var isNavCollapsed by remember { mutableStateOf(false) }
     var homeScrollToTopSignal by remember { mutableIntStateOf(0) }
+    var pipOffsetX by remember { mutableFloatStateOf(0f) }
+    var pipOffsetY by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(detailState.isPlayerExpanded) {
+        if (detailState.isPlayerExpanded) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+        applyAnimeFullscreenMode(activity, detailState.isPlayerExpanded)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            applyAnimeFullscreenMode(activity, false)
+        }
+    }
+
+    BackHandler(enabled = detailState.isPlayerExpanded) {
+        animeViewModel.collapsePlayer()
+    }
 
     Box(
         modifier = Modifier
@@ -160,7 +194,7 @@ private fun MovimeHubRoot(
         }
 
         // Floating Liquid Glass Pill Bottom Navigation Bar (4 Tabs + N-Zik Scroll-Collapse Morph)
-        if (!detailState.isOpen && !uiState.isSearchOverlayOpen) {
+        if (!detailState.isOpen && !detailState.isPlayerExpanded && !uiState.isSearchOverlayOpen) {
             FloatingLiquidGlassNavbar(
                 currentTab = currentTab,
                 isCollapsed = isNavCollapsed && currentTab == MovimeBottomTab.HOME,
@@ -181,8 +215,8 @@ private fun MovimeHubRoot(
             )
         }
 
-        // Fullscreen / Sticky Player Detail Overlay
-        if (detailState.isOpen) {
+        // Clean Details Landing Overlay (hidden while fullscreen player is active)
+        if (detailState.isOpen && !detailState.isPlayerExpanded) {
             AnimeDetailOverlay(
                 detailState = detailState,
                 onClose = { animeViewModel.closeDetail() },
@@ -203,31 +237,75 @@ private fun MovimeHubRoot(
                 onOpenPlaySourceSheet = { animeViewModel.openPlaySourceSheet() },
                 onDismissPlaySourceSheet = { animeViewModel.dismissPlaySourceSheet() },
                 onPlaySelectedSource = { idx, variantUrl -> animeViewModel.playSelectedSource(idx, variantUrl) },
-                onCollapsePlayer = { animeViewModel.collapsePlayer() }
+                onCollapsePlayer = { animeViewModel.collapsePlayer() },
+                onLaunchDirectPlayback = { epIdx -> animeViewModel.launchDirectPlayback(epIdx) }
             )
         }
 
-        // Root-level floating PiP mini-player (persists across Home / Search / Library until closed with X)
-        if (detailState.isPipMinimized && !detailState.isPlayerExpanded && detailState.streams.isNotEmpty()) {
-            val (pipTitle, pipSub) = com.movime.hub.ui.anime.formatCleanEpisodeHeader(
-                showTitle = detailState.cleanTitle,
-                rawEpLabel = detailState.nowPlayingLabel,
-                seasonNum = detailState.playingSeasonNum,
-                epNum = detailState.playingEpisodes.getOrNull(detailState.playingEpIndex)?.epNum ?: (detailState.playingEpIndex + 1),
-                isMovie = detailState.isMovie
-            )
-            com.movime.hub.ui.anime.FloatingPipMiniPlayer(
-                title = pipTitle,
-                subtitle = pipSub,
-                isPlaying = true,
-                onTogglePlayPause = { animeViewModel.expandPlayer() },
-                onExpand = { animeViewModel.expandPlayer() },
-                onClose = { animeViewModel.closePip() },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 14.dp, bottom = 84.dp)
-            )
+        // Single Hoisted Root Player Stage (never unmounts across Fullscreen <-> PiP <-> Home/Search/Details)
+        val shouldMountPlayer = detailState.isPlayerExpanded ||
+            (detailState.isPipMinimized && (detailState.streams.isNotEmpty() || detailState.isResolvingStream))
+        if (shouldMountPlayer) {
+            val isPip = !detailState.isPlayerExpanded && detailState.isPipMinimized
+            androidx.compose.runtime.key("root_hoisted_player_stage") {
+                val playerContainerModifier = if (isPip) {
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 14.dp, bottom = 84.dp)
+                        .offset {
+                            androidx.compose.ui.unit.IntOffset(
+                                pipOffsetX.roundToInt(),
+                                pipOffsetY.roundToInt()
+                            )
+                        }
+                        .size(width = 224.dp, height = 126.dp)
+                        .shadow(14.dp, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
+                        .background(Color.Black)
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                pipOffsetX += dragAmount.x
+                                pipOffsetY += dragAmount.y
+                            }
+                        }
+                } else {
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                }
+
+                Box(modifier = playerContainerModifier) {
+                    androidx.compose.foundation.text.selection.DisableSelection {
+                        com.movime.hub.ui.anime.AnimePlayerStage(
+                            detailState = detailState,
+                            isFullscreen = !isPip,
+                            isPipMode = isPip,
+                            onToggleFullscreen = {
+                                if (isPip) animeViewModel.expandPlayer() else animeViewModel.collapsePlayer()
+                            },
+                            onMinimizeToPip = { animeViewModel.collapsePlayer() },
+                            onExpandFromPip = { animeViewModel.expandPlayer() },
+                            onClosePip = { animeViewModel.closePip() },
+                            onEpisodeEnded = { animeViewModel.stepEpisode(1) },
+                            onPositionChanged = { animeViewModel.updatePlaybackPosition(it) },
+                            onProgressUpdated = { pos, dur -> animeViewModel.updatePlaybackProgress(pos, dur) },
+                            onSelectStream = { animeViewModel.selectStream(it) },
+                            onSelectAudioTrack = { animeViewModel.selectAudioTrack(it) },
+                            onEmbeddedAudioTracksChanged = { tracks, active ->
+                                animeViewModel.onEmbeddedAudioTracksDetected(tracks, active)
+                            },
+                            onRescueWithHiAnime = { animeViewModel.rescueActiveEpisodeWithHiAnime() },
+                            onSelectSeason = { animeViewModel.selectSeason(it) },
+                            onSelectEpisode = { sNum, epIdx -> animeViewModel.selectEpisodeFromDrawer(sNum, epIdx) },
+                            onRetryStream = { animeViewModel.retryActiveEpisode() },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
         }
 
         // In-App Update Popup Modal

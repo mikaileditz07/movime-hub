@@ -669,7 +669,7 @@ class AnimeHubViewModel(
 
         val offlineStream = buildOfflineAnimeStream(record)
         val epLabel = if (record.isMovie) {
-            "Offline Movie • ${record.animeTitle}"
+            "Offline Movie"
         } else {
             "Offline • S$targetSeason • EP ${record.episodeNumber} — ${record.episodeTitle.ifBlank { "Episode ${record.episodeNumber}" }}"
         }
@@ -758,7 +758,7 @@ class AnimeHubViewModel(
             cleanTitle = cleanTitle,
             rawPostTitle = rawTitle,
             backdropUrl = backdrop,
-            nowPlayingLabel = if (isMov) "Movie • $cleanTitle" else cleanTitle,
+            nowPlayingLabel = if (isMov) "Movie" else cleanTitle,
             isLoadingSeasons = true,
             isLoadingBrowsingSeason = false,
             seasonsMap = emptyMap(),
@@ -816,6 +816,8 @@ class AnimeHubViewModel(
                                 anilistId = if (hasBogusAnimeMeta) 0 else baseMeta.anilistId,
                                 score = if (hasBogusAnimeMeta) info.rating.ifBlank { baseMeta.score } else baseMeta.score.ifBlank { info.rating },
                                 year = if (hasBogusAnimeMeta) info.year.ifBlank { baseMeta.year } else baseMeta.year.ifBlank { info.year },
+                                runtimeMinutes = if (info.runtimeMinutes > 0) info.runtimeMinutes else baseMeta.runtimeMinutes,
+                                imdbId = info.imdbId.ifBlank { baseMeta.imdbId },
                                 genres = if (hasBogusAnimeMeta && info.genres.isNotEmpty()) info.genres else if (baseMeta.genres.isNotEmpty()) baseMeta.genres else info.genres,
                                 overview = if (hasBogusAnimeMeta && info.synopsis.isNotBlank()) info.synopsis else if (baseMeta.overview.length >= 25) baseMeta.overview else info.synopsis.ifBlank { baseMeta.overview },
                                 cast = if (hasBogusAnimeMeta && info.cast.isNotEmpty()) info.cast else if (baseMeta.cast.isNotEmpty()) baseMeta.cast else info.cast
@@ -864,7 +866,8 @@ class AnimeHubViewModel(
                 altTitles = entry.allSearchTitles,
                 anilistId = entry.meta?.anilistId ?: 0,
                 malId = entry.meta?.malId ?: 0,
-                episodeCount = entry.meta?.episodeCount ?: 0
+                episodeCount = entry.meta?.episodeCount ?: 0,
+                expectedYear = entry.meta?.year.orEmpty()
             )
 
             val totalLoadedEpisodes = seasonsMap.values.sumOf { it.episodes?.size ?: 0 }
@@ -879,7 +882,7 @@ class AnimeHubViewModel(
                 _detailState.update { st ->
                     st.copy(
                         isMovie = effectiveIsMovie,
-                        nowPlayingLabel = if (effectiveIsMovie) "Movie • $cleanTitle" else st.nowPlayingLabel,
+                        nowPlayingLabel = if (effectiveIsMovie) "Movie" else st.nowPlayingLabel,
                         isLoadingSeasons = false,
                         playerStatusMessage = "No episodes found for this title."
                     )
@@ -914,7 +917,7 @@ class AnimeHubViewModel(
                 st.copy(
                     entry = updatedEntry,
                     isMovie = effectiveIsMovie,
-                    nowPlayingLabel = if (effectiveIsMovie) "Movie • $cleanTitle" else cleanTitle,
+                    nowPlayingLabel = if (effectiveIsMovie) "Movie" else cleanTitle,
                     isLoadingSeasons = false,
                     seasonsMap = seasonsMap,
                     browsingSeasonNum = chosenSeasonNum,
@@ -940,6 +943,10 @@ class AnimeHubViewModel(
 
     fun closeDetail() {
         flushActiveWatchHistory(forceSync = true)
+        if (_detailState.value.isPipMinimized) {
+            _detailState.update { it.copy(isOpen = false, isPlayerExpanded = false) }
+            return
+        }
         detailJob?.cancel()
         streamJob?.cancel()
         castJob?.cancel()
@@ -1016,7 +1023,7 @@ class AnimeHubViewModel(
         if (offlineRecord != null && episode.servers.isEmpty()) {
             val offlineStream = buildOfflineAnimeStream(offlineRecord)
             val epLabel = if (state.isMovie) {
-                "Offline Movie • ${state.cleanTitle}"
+                "Offline Movie"
             } else {
                 "Offline • S$seasonNum • EP ${episode.epNum} — ${episode.title}"
             }
@@ -1046,7 +1053,7 @@ class AnimeHubViewModel(
         }
 
         val epLabel = if (state.isMovie) {
-            "Movie • ${state.cleanTitle}"
+            "Movie"
         } else {
             "S$seasonNum • EP ${episode.epNum} — ${episode.title}"
         }
@@ -1243,6 +1250,15 @@ class AnimeHubViewModel(
 
             kotlinx.coroutines.coroutineScope {
                 val resolverScope = this
+                val expectedYearVal = state.entry?.meta?.year.orEmpty()
+                val expectedRuntimeVal = state.entry?.meta?.runtimeMinutes ?: 0
+                val expectedImdbVal = state.entry?.meta?.imdbId.orEmpty()
+                val expectedIsAnimVal = !isWebSeriesEntry && (
+                    (state.entry?.meta?.anilistId ?: 0) > 0 ||
+                        state.entry?.meta?.genres?.any {
+                            it.equals("Animation", ignoreCase = true) || it.equals("Anime", ignoreCase = true)
+                        } == true
+                    )
                 val jsDeferred = async(Dispatchers.IO) {
                     if (queryTitleForJs.isBlank()) return@async emptyList<AnimeStream>()
                     try {
@@ -1253,6 +1269,10 @@ class AnimeHubViewModel(
                             isMovie = state.isMovie,
                             isWebSeries = isWebSeriesEntry,
                             altTitles = state.entry?.allSearchTitles.orEmpty(),
+                            expectedYear = expectedYearVal,
+                            expectedRuntimeMin = expectedRuntimeVal,
+                            imdbId = expectedImdbVal,
+                            expectedIsAnimation = expectedIsAnimVal,
                             onFirstStreamReady = { early ->
                                 jsCollectedRef.set(early)
                                 resolverScope.launch {
@@ -1281,7 +1301,8 @@ class AnimeHubViewModel(
                             isMovie = state.isMovie,
                             altTitles = state.entry?.allSearchTitles.orEmpty(),
                             anilistId = state.entry?.meta?.anilistId ?: 0,
-                            malId = state.entry?.meta?.malId ?: 0
+                            malId = state.entry?.meta?.malId ?: 0,
+                            expectedYear = expectedYearVal
                         )
                     } catch (ce: kotlinx.coroutines.CancellationException) {
                         throw ce
@@ -1344,7 +1365,7 @@ class AnimeHubViewModel(
         val safePos = positionMs.coerceAtLeast(0L)
         val safeDur = durationMs.coerceAtLeast(0L)
         val st = _detailState.value
-        if (!st.isOpen || st.isResolvingStream || st.isLoadingSeasons || st.playingEpIndex < 0) return
+        if ((!st.isOpen && !st.isPipMinimized) || st.isResolvingStream || st.isLoadingSeasons || st.playingEpIndex < 0) return
         latestPlaybackPositionMs = safePos
         if (safeDur > 0L) {
             latestPlaybackDurationMs = safeDur
@@ -1357,7 +1378,7 @@ class AnimeHubViewModel(
 
     private fun flushActiveWatchHistory(forceSync: Boolean) {
         val st = _detailState.value
-        if (!st.isOpen || st.playingEpIndex < 0) return
+        if ((!st.isOpen && !st.isPipMinimized) || st.playingEpIndex < 0) return
         val entry = st.entry ?: return
         val ep = st.playingEpisodes.getOrNull(st.playingEpIndex) ?: return
         val ctx = MovimeHubApp.appContext ?: return
@@ -1634,8 +1655,58 @@ class AnimeHubViewModel(
         _detailState.update { it.copy(showPlaySourceSheet = false) }
     }
 
+    fun launchDirectPlayback(epIndex: Int? = null) {
+        val st = _detailState.value
+        if (epIndex != null) {
+            selectEpisode(epIndex)
+        } else if (st.streams.isEmpty() && !st.isResolvingStream && !st.isLoadingSeasons) {
+            val targetSeason = st.playingSeasonNum.coerceAtLeast(1)
+            val eps = st.seasonsMap[targetSeason]?.episodes.orEmpty()
+            val targetIdx = if (st.playingEpIndex in eps.indices) st.playingEpIndex else 0
+            if (eps.isNotEmpty()) {
+                selectEpisode(targetIdx)
+            }
+        }
+        _detailState.update {
+            it.copy(
+                showPlaySourceSheet = false,
+                isPlayerExpanded = true,
+                isPipMinimized = false
+            )
+        }
+    }
+
+    fun selectEpisodeFromDrawer(seasonNum: Int, epIndex: Int) {
+        val targetSeason = _detailState.value.seasonsMap[seasonNum]
+        if (targetSeason == null || targetSeason.episodes.isNullOrEmpty()) {
+            selectSeason(seasonNum)
+            return
+        }
+        selectEpisodeInternal(seasonNum = seasonNum, epIndex = epIndex)
+    }
+
+    fun retryActiveEpisode() {
+        val st = _detailState.value
+        val targetSeason = st.playingSeasonNum.coerceAtLeast(1)
+        val eps = st.seasonsMap[targetSeason]?.episodes.orEmpty()
+        if (eps.isNotEmpty()) {
+            val targetIdx = if (st.playingEpIndex in eps.indices) st.playingEpIndex else 0
+            val resumeMs = maxOf(latestPlaybackPositionMs, st.savedPlaybackPositionMs)
+            selectEpisodeInternal(seasonNum = targetSeason, epIndex = targetIdx, initialResumeMs = resumeMs)
+        } else if (st.entry != null) {
+            openDetail(st.entry)
+        }
+    }
+
     fun expandPlayer() {
-        _detailState.update { it.copy(isPlayerExpanded = true, isPipMinimized = false, showPlaySourceSheet = false) }
+        _detailState.update {
+            it.copy(
+                isOpen = true,
+                isPlayerExpanded = true,
+                isPipMinimized = false,
+                showPlaySourceSheet = false
+            )
+        }
     }
 
     fun collapsePlayer() {
@@ -1652,13 +1723,22 @@ class AnimeHubViewModel(
 
     fun closePip() {
         flushActiveWatchHistory(forceSync = true)
-        _detailState.update {
-            it.copy(
-                isPipMinimized = false,
-                isPlayerExpanded = false,
-                isSwitchingEpisode = false,
-                switchingEpisodeLabel = ""
-            )
+        val wasOpen = _detailState.value.isOpen
+        if (!wasOpen) {
+            detailJob?.cancel()
+            streamJob?.cancel()
+            castJob?.cancel()
+            recsJob?.cancel()
+            _detailState.update { AnimeDetailUiState(isOpen = false) }
+        } else {
+            _detailState.update {
+                it.copy(
+                    isPipMinimized = false,
+                    isPlayerExpanded = false,
+                    isSwitchingEpisode = false,
+                    switchingEpisodeLabel = ""
+                )
+            }
         }
     }
 

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -64,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.movime.hub.model.AnimeSeason
 import com.movime.hub.model.AnimeStream
 import com.movime.hub.model.AnimeStreamKind
 import kotlin.math.roundToInt
@@ -79,35 +81,42 @@ data class SubtitleStyleConfig(
 )
 
 private val JUNK_EP_TITLE_REGEX = Regex(
-    """^(mini\s*anime|watch\s*online|hd|fhd|hindi|english|tamil|telugu|multi|full\s*episode)$""",
+    """^(mini\s*anime|watch\s*online|hd|fhd|hindi|english|tamil|telugu|multi|full\s*episode|full\s*movie|movie|offline\s*movie)$""",
     RegexOption.IGNORE_CASE
 )
 
 /**
  * Produces a clean 2-line player header:
- * - Line 1: Episode title only (filters out junk like "Mini Anime"; falls back to showTitle or "Episode X")
- * - Line 2: Strictly `S1-E4` (hyphenated) or `"Movie"` for feature films.
+ * - Movies: Line 1 = movie title only, Line 2 = `Movie • 2013` (or `Movie` if year missing). Never repeats the title!
+ * - Series/Anime: Line 1 = episode title only (filters junk like "Mini Anime"; falls back to showTitle or "Episode X"),
+ *   Line 2 = strictly `S1-E4` (hyphenated).
  */
 fun formatCleanEpisodeHeader(
     showTitle: String,
     rawEpLabel: String,
     seasonNum: Int,
     epNum: Int,
-    isMovie: Boolean
+    isMovie: Boolean,
+    movieYear: String = ""
 ): Pair<String, String> {
+    val cleanShow = showTitle.trim()
     if (isMovie) {
-        return showTitle.ifBlank { "Movie" } to "Movie"
+        val yr = movieYear.filter { it.isDigit() }.take(4)
+        val line1 = cleanShow.ifBlank { "Movie" }
+        val line2 = if (yr.isNotBlank()) "Movie • $yr" else "Movie"
+        return line1 to line2
     }
     val cleanedEp = rawEpLabel
-        .replace(Regex("""^S\d+\s*[•\-·]?\s*E(P)?\s*\d+\s*[:\-•·]?\s*""", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("""^Episode\s*\d+\s*[:\-•·]?\s*""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""^(Offline\s*[•·\-]\s*)""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""^S\d+\s*[•\-·]?\s*E(P)?\s*\d+\s*[:\-•·—]?\s*""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""^Episode\s*\d+\s*[:\-•·—]?\s*""", RegexOption.IGNORE_CASE), "")
         .trim()
     val validEpTitle = cleanedEp.takeIf {
         it.isNotBlank() &&
             !JUNK_EP_TITLE_REGEX.matches(it) &&
             !it.equals("Select Episode", ignoreCase = true)
     }
-    val line1 = validEpTitle ?: showTitle.ifBlank { "Episode ${epNum.coerceAtLeast(1)}" }
+    val line1 = validEpTitle ?: cleanShow.ifBlank { "Episode ${epNum.coerceAtLeast(1)}" }
     val line2 = "S${seasonNum.coerceAtLeast(1)}-E${epNum.coerceAtLeast(1)}"
     return line1 to line2
 }
@@ -845,6 +854,213 @@ fun FloatingPipMiniPlayer(
                     tint = Color.White.copy(alpha = 0.72f),
                     modifier = Modifier.size(16.dp)
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Compact right-aligned dark-glass Episodes side drawer (`widthIn(max = 360.dp)`) for seamless
+ * in-player season/episode switching without leaving full-screen playback.
+ */
+@Composable
+fun PlayerEpisodesDrawer(
+    seasonsMap: Map<Int, AnimeSeason>,
+    browsingSeasonNum: Int,
+    playingSeasonNum: Int,
+    playingEpIndex: Int,
+    isLoadingSeason: Boolean,
+    onSelectSeason: (Int) -> Unit,
+    onSelectEpisode: (Int, Int) -> Unit, // (seasonNum, epIndex)
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sortedSeasonKeys = remember(seasonsMap) { seasonsMap.keys.sorted() }
+    val activeSeasonKey = when {
+        seasonsMap.containsKey(browsingSeasonNum) -> browsingSeasonNum
+        seasonsMap.containsKey(playingSeasonNum) -> playingSeasonNum
+        else -> sortedSeasonKeys.firstOrNull() ?: 1
+    }
+    val episodes = seasonsMap[activeSeasonKey]?.episodes.orEmpty()
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.52f))
+            .clickable(onClick = onDismiss)
+    ) {
+        Surface(
+            color = Color(0xF00D0F14),
+            shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(min = 290.dp, max = 360.dp)
+                .align(Alignment.CenterEnd)
+                .clickable(enabled = false) {}
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Episodes",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close",
+                            tint = Color.White.copy(alpha = 0.8f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                if (sortedSeasonKeys.size > 1) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(sortedSeasonKeys) { sNum ->
+                            val selected = sNum == activeSeasonKey
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (selected) Color.White else Color.White.copy(alpha = 0.09f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) Color.White else Color.White.copy(alpha = 0.14f)
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { onSelectSeason(sNum) }
+                            ) {
+                                Text(
+                                    text = "Season $sNum",
+                                    color = if (selected) Color.Black else Color.White.copy(alpha = 0.88f),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                when {
+                    isLoadingSeason -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Loading episodes…",
+                                color = Color.White.copy(alpha = 0.7f),
+                                fontSize = 12.5.sp
+                            )
+                        }
+                    }
+                    episodes.isEmpty() -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "No episodes available",
+                                color = Color.White.copy(alpha = 0.6f),
+                                fontSize = 12.5.sp
+                            )
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            itemsIndexed(episodes) { idx, ep ->
+                                val isPlayingThis = activeSeasonKey == playingSeasonNum && idx == playingEpIndex
+                                val epNumLabel = "E${ep.epNum.coerceAtLeast(idx + 1)}"
+                                val cleanedTitle = ep.title
+                                    .replace(Regex("""^Episode\s*\d+\s*[:\-•·—]?\s*""", RegexOption.IGNORE_CASE), "")
+                                    .trim()
+                                    .takeIf { it.isNotBlank() && !JUNK_EP_TITLE_REGEX.matches(it) }
+                                    ?: "Episode ${ep.epNum.coerceAtLeast(idx + 1)}"
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isPlayingThis) Color(0xFF22C55E).copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isPlayingThis) Color(0xFF22C55E).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.10f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            onSelectEpisode(activeSeasonKey, idx)
+                                            onDismiss()
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (isPlayingThis) Color(0xFF22C55E).copy(alpha = 0.25f) else Color.White.copy(alpha = 0.10f)
+                                        ) {
+                                            Text(
+                                                text = epNumLabel,
+                                                color = if (isPlayingThis) Color(0xFF22C55E) else Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = cleanedTitle,
+                                                color = if (isPlayingThis) Color(0xFF22C55E) else Color.White,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (isPlayingThis) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "S${activeSeasonKey}-E${ep.epNum.coerceAtLeast(idx + 1)}",
+                                                color = Color.White.copy(alpha = 0.55f),
+                                                fontSize = 10.5.sp
+                                            )
+                                        }
+                                        if (isPlayingThis) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "Playing",
+                                                tint = Color(0xFF22C55E),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = "Play",
+                                                tint = Color.White.copy(alpha = 0.65f),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

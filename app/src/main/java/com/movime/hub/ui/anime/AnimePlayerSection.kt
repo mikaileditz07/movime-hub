@@ -14,17 +14,24 @@ import android.graphics.Bitmap
 import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
 import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.ui.CaptionStyleCompat
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.IntOffset
+import com.movime.hub.model.AnimeSeason
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -508,7 +515,11 @@ private class Ipv4OkHttpDataSource(
 fun AnimePlayerStage(
     detailState: AnimeDetailUiState,
     isFullscreen: Boolean,
+    isPipMode: Boolean = false,
     onToggleFullscreen: () -> Unit,
+    onMinimizeToPip: () -> Unit = onToggleFullscreen,
+    onExpandFromPip: () -> Unit = onToggleFullscreen,
+    onClosePip: () -> Unit = onToggleFullscreen,
     onEpisodeEnded: () -> Unit,
     onPositionChanged: (Long) -> Unit = {},
     onProgressUpdated: (Long, Long) -> Unit = { _, _ -> },
@@ -516,6 +527,9 @@ fun AnimePlayerStage(
     onSelectAudioTrack: (String) -> Unit = {},
     onEmbeddedAudioTracksChanged: (List<String>, String) -> Unit = { _, _ -> },
     onRescueWithHiAnime: () -> Unit = {},
+    onSelectSeason: (Int) -> Unit = {},
+    onSelectEpisode: (Int, Int) -> Unit = { _, _ -> },
+    onRetryStream: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val activeStream = detailState.activeStream
@@ -523,6 +537,30 @@ fun AnimePlayerStage(
     var forceWebPlayer by remember(activeStream?.url, activeStream?.offlineDownloadId) { mutableStateOf(false) }
     var disableWebSniffer by remember(activeStream?.url, activeStream?.offlineDownloadId) { mutableStateOf(false) }
     var backupUrlIndex by remember(activeStream?.url, activeStream?.offlineDownloadId) { mutableIntStateOf(-1) }
+    var showEmptyServerDrawer by remember { mutableStateOf(false) }
+
+    val activeEpNum = detailState.playingEpisodes
+        .getOrNull(detailState.playingEpIndex)
+        ?.epNum
+        ?: (detailState.playingEpIndex + 1).coerceAtLeast(1)
+    val movieYear = detailState.entry?.meta?.year.orEmpty()
+    val (headerTitle, headerSubtitle) = remember(
+        detailState.cleanTitle,
+        detailState.nowPlayingLabel,
+        detailState.playingSeasonNum,
+        activeEpNum,
+        detailState.isMovie,
+        movieYear
+    ) {
+        formatCleanEpisodeHeader(
+            showTitle = detailState.cleanTitle,
+            rawEpLabel = detailState.nowPlayingLabel,
+            seasonNum = detailState.playingSeasonNum,
+            epNum = activeEpNum,
+            isMovie = detailState.isMovie,
+            movieYear = movieYear
+        )
+    }
 
     val effectiveDirectStream: SniffedVideoStream? = remember(activeStream, sniffedStream, forceWebPlayer) {
         if (forceWebPlayer) {
@@ -578,8 +616,12 @@ fun AnimePlayerStage(
         }
     }
 
-    val stageModifier = if (isFullscreen) {
-        modifier
+    val stageModifier = when {
+        isPipMode -> modifier
+            .fillMaxSize()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.Black)
+        isFullscreen -> modifier
             .fillMaxSize()
             .clip(RoundedCornerShape(0.dp))
             .background(Color.Black)
@@ -588,8 +630,7 @@ fun AnimePlayerStage(
                 indication = null,
                 onClick = {}
             )
-    } else {
-        modifier
+        else -> modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(0.dp))
@@ -605,7 +646,7 @@ fun AnimePlayerStage(
         modifier = stageModifier.testTag("anime_player_stage"),
         contentAlignment = Alignment.Center
     ) {
-        if (detailState.backdropUrl.isNotBlank() && activeStream == null) {
+        if (detailState.backdropUrl.isNotBlank() && activeStream == null && !isPipMode) {
             AsyncImage(
                 model = detailState.backdropUrl,
                 contentDescription = detailState.cleanTitle,
@@ -633,46 +674,55 @@ fun AnimePlayerStage(
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(20.dp)
+                    modifier = Modifier.padding(if (isPipMode) 8.dp else 20.dp)
                 ) {
                     CircularProgressIndicator(
-                        color = AnimeAccentTeal,
+                        color = AnimeEmerald,
                         strokeWidth = 3.dp,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(if (isPipMode) 22.dp else 38.dp)
                     )
-                    Text(
-                        text = detailState.playerStatusMessage,
-                        color = AnimeTextPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center
-                    )
+                    if (!isPipMode) {
+                        Text(
+                            text = detailState.playerStatusMessage.ifBlank { "Loading stream…" },
+                            color = AnimeTextPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
 
             effectiveDirectStream != null -> {
-                val fullEpisodeTitle = remember(detailState.cleanTitle, detailState.nowPlayingLabel) {
-                    if (detailState.cleanTitle.isNotBlank() &&
-                        !detailState.nowPlayingLabel.startsWith(detailState.cleanTitle, ignoreCase = true)
-                    ) {
-                        "${detailState.cleanTitle} • ${detailState.nowPlayingLabel}"
-                    } else {
-                        detailState.nowPlayingLabel.ifBlank { detailState.cleanTitle }
-                    }
-                }
                 key(effectiveDirectStream.offlineDownloadId.ifBlank { effectiveDirectStream.url }) {
                     LumiNativeProVideoPlayer(
                         stream = effectiveDirectStream,
-                        title = fullEpisodeTitle,
+                        headerTitle = headerTitle,
+                        headerSubtitle = headerSubtitle,
+                        isMovie = detailState.isMovie,
                         isFullscreen = isFullscreen,
+                        isPipMode = isPipMode,
                         resumePositionMs = detailState.savedPlaybackPositionMs,
                         resumeToken = detailState.resumePositionToken,
                         preferredAudioLanguage = detailState.userPreferredAudioLanguage.ifBlank { detailState.selectedAudioTrack },
                         availableAudioLanguages = detailState.audioTracks,
+                        allStreams = detailState.streams,
+                        activeStreamIndex = detailState.activeStreamIndex,
+                        seasonsMap = detailState.seasonsMap,
+                        browsingSeasonNum = detailState.browsingSeasonNum,
+                        playingSeasonNum = detailState.playingSeasonNum,
+                        playingEpIndex = detailState.playingEpIndex,
+                        isLoadingSeason = detailState.isLoadingBrowsingSeason,
                         onToggleFullscreen = onToggleFullscreen,
+                        onMinimizeToPip = onMinimizeToPip,
+                        onExpandFromPip = onExpandFromPip,
+                        onClosePip = onClosePip,
                         onEpisodeEnded = onEpisodeEnded,
                         onPositionChanged = onPositionChanged,
                         onProgressUpdated = onProgressUpdated,
+                        onSelectStream = onSelectStream,
+                        onSelectSeason = onSelectSeason,
+                        onSelectEpisode = onSelectEpisode,
                         onSelectAudioLanguage = onSelectAudioTrack,
                         onEmbeddedAudioTracksChanged = onEmbeddedAudioTracksChanged,
                         onStreamErrorOrTimeout = {
@@ -704,15 +754,6 @@ fun AnimePlayerStage(
             }
 
             activeStream != null -> {
-                val fullEpisodeTitle = remember(detailState.cleanTitle, detailState.nowPlayingLabel) {
-                    if (detailState.cleanTitle.isNotBlank() &&
-                        !detailState.nowPlayingLabel.startsWith(detailState.cleanTitle, ignoreCase = true)
-                    ) {
-                        "${detailState.cleanTitle} • ${detailState.nowPlayingLabel}"
-                    } else {
-                        detailState.nowPlayingLabel.ifBlank { detailState.cleanTitle }
-                    }
-                }
                 val activeBackupUrl = activeStream.backupEmbedUrls.getOrNull(backupUrlIndex)
                 val webTargetUrl = activeBackupUrl?.takeIf { it.isNotBlank() }
                     ?: activeStream.embedPageUrl.ifBlank { activeStream.url }
@@ -726,13 +767,29 @@ fun AnimePlayerStage(
                             embedUrl = webTargetUrl,
                             refererUrl = activeStream.refererUrl,
                             streamHeaders = activeStream.headers,
-                            title = fullEpisodeTitle,
+                            title = headerTitle,
+                            headerSubtitle = headerSubtitle,
+                            isMovie = detailState.isMovie,
+                            isPipMode = isPipMode,
+                            allStreams = detailState.streams,
+                            activeStreamIndex = detailState.activeStreamIndex,
+                            seasonsMap = detailState.seasonsMap,
+                            browsingSeasonNum = detailState.browsingSeasonNum,
+                            playingSeasonNum = detailState.playingSeasonNum,
+                            playingEpIndex = detailState.playingEpIndex,
+                            isLoadingSeason = detailState.isLoadingBrowsingSeason,
                             resumePositionMs = detailState.savedPlaybackPositionMs,
                             preferredAudioLanguage = detailState.userPreferredAudioLanguage.ifBlank { detailState.selectedAudioTrack },
                             availableAudioLanguages = detailState.audioTracks,
                             enableSniffing = !disableWebSniffer,
                             isFullscreen = isFullscreen,
                             onToggleFullscreen = onToggleFullscreen,
+                            onMinimizeToPip = onMinimizeToPip,
+                            onExpandFromPip = onExpandFromPip,
+                            onClosePip = onClosePip,
+                            onSelectStream = onSelectStream,
+                            onSelectSeason = onSelectSeason,
+                            onSelectEpisode = onSelectEpisode,
                             onEpisodeEnded = onEpisodeEnded,
                             onPositionChanged = onPositionChanged,
                             onSelectAudioLanguage = onSelectAudioTrack,
@@ -744,7 +801,6 @@ fun AnimePlayerStage(
                                 val nextBackupIdx = backupUrlIndex + 1
                                 val nextIdx = detailState.activeStreamIndex + 1
                                 if (nextBackupIdx in activeStream.backupEmbedUrls.indices) {
-                                    // Silently try collapsed backup link (e.g. MAL / HardSub / mirror)
                                     backupUrlIndex = nextBackupIdx
                                     forceWebPlayer = true
                                     disableWebSniffer = false
@@ -773,23 +829,29 @@ fun AnimePlayerStage(
                         }
                     }
                     AnimePlayerPlaceholderMessage(
-                        message = "Direct stream unavailable on this host. Try another server below.",
-                        fallbackLinks = detailState.fallbackExternalLinks
+                        message = "Stream unavailable right now",
+                        fallbackLinks = detailState.fallbackExternalLinks,
+                        onRetry = onRetryStream,
+                        onSwitchServer = { showEmptyServerDrawer = true },
+                        onBack = if (isFullscreen) onMinimizeToPip else null
                     )
                 }
             }
 
             else -> {
                 AnimePlayerPlaceholderMessage(
-                    message = detailState.playerStatusMessage,
-                    fallbackLinks = detailState.fallbackExternalLinks
+                    message = detailState.playerStatusMessage.ifBlank { "Stream unavailable right now" },
+                    fallbackLinks = detailState.fallbackExternalLinks,
+                    onRetry = onRetryStream,
+                    onSwitchServer = if (detailState.streams.isNotEmpty()) { { showEmptyServerDrawer = true } } else null,
+                    onBack = if (isFullscreen) onMinimizeToPip else null
                 )
             }
         }
 
         // Seamless episode switching overlay: keeps current video playing smoothly underneath
         AnimatedVisibility(
-            visible = detailState.isSwitchingEpisode,
+            visible = detailState.isSwitchingEpisode && !isPipMode,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -821,58 +883,158 @@ fun AnimePlayerStage(
                 }
             }
         }
+
+        if (showEmptyServerDrawer && !isPipMode) {
+            PlayerServerDrawer(
+                streams = detailState.streams,
+                activeStreamIndex = detailState.activeStreamIndex,
+                onSelectStream = { idx ->
+                    showEmptyServerDrawer = false
+                    onSelectStream(idx)
+                },
+                onDismiss = { showEmptyServerDrawer = false }
+            )
+        }
     }
 }
 
 @Composable
 private fun AnimePlayerPlaceholderMessage(
     message: String,
-    fallbackLinks: List<AnimeEpisodeServer>
+    fallbackLinks: List<AnimeEpisodeServer>,
+    onRetry: (() -> Unit)? = null,
+    onSwitchServer: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
-    ) {
-        Text(
-            text = message,
-            color = AnimeTextSecondary,
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center
-        )
-
-        if (fallbackLinks.isNotEmpty()) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState())
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (onBack != null) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(12.dp)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.12f))
             ) {
-                fallbackLinks.take(3).forEach { server ->
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 24.dp, vertical = 16.dp)
+        ) {
+            Text(
+                text = message.ifBlank { "Stream unavailable right now" },
+                color = AnimeTextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onRetry != null) {
                     Surface(
-                        color = AnimeAccentPurple.copy(alpha = 0.22f),
+                        color = Color.White,
                         shape = RoundedCornerShape(50),
                         modifier = Modifier
-                            .border(1.dp, AnimeAccentPurple.copy(alpha = 0.5f), RoundedCornerShape(50))
-                            .clickable { openExternalUrlSafely(context, server.url) }
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onRetry)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.OpenInNew,
-                                contentDescription = "Open external stream",
-                                tint = AnimeTextPrimary,
-                                modifier = Modifier.size(14.dp)
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Retry",
+                                tint = Color.Black,
+                                modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = server.label.ifBlank { "Open Stream" },
-                                color = AnimeTextPrimary,
-                                fontSize = 12.sp,
+                                text = "Retry",
+                                color = Color.Black,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                if (onSwitchServer != null) {
+                    Surface(
+                        color = Color.White.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(50),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onSwitchServer)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Public,
+                                contentDescription = "Switch Server",
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Switch Server",
+                                color = Color.White,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
+                        }
+                    }
+                }
+            }
+
+            if (fallbackLinks.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    fallbackLinks.take(3).forEach { server ->
+                        Surface(
+                            color = AnimeAccentPurple.copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .border(1.dp, AnimeAccentPurple.copy(alpha = 0.5f), RoundedCornerShape(50))
+                                .clickable { openExternalUrlSafely(context, server.url) }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.OpenInNew,
+                                    contentDescription = "Open external stream",
+                                    tint = AnimeTextPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = server.label.ifBlank { "Open Stream" },
+                                    color = AnimeTextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
@@ -885,16 +1047,32 @@ private fun AnimePlayerPlaceholderMessage(
 @Composable
 private fun LumiNativeProVideoPlayer(
     stream: SniffedVideoStream,
-    title: String,
+    headerTitle: String,
+    headerSubtitle: String,
+    isMovie: Boolean = false,
     isFullscreen: Boolean,
+    isPipMode: Boolean = false,
     resumePositionMs: Long,
     resumeToken: Long,
     preferredAudioLanguage: String,
     availableAudioLanguages: List<String> = emptyList(),
+    allStreams: List<AnimeStream> = emptyList(),
+    activeStreamIndex: Int = 0,
+    seasonsMap: Map<Int, AnimeSeason> = emptyMap(),
+    browsingSeasonNum: Int = 1,
+    playingSeasonNum: Int = 1,
+    playingEpIndex: Int = 0,
+    isLoadingSeason: Boolean = false,
     onToggleFullscreen: () -> Unit,
+    onMinimizeToPip: () -> Unit = onToggleFullscreen,
+    onExpandFromPip: () -> Unit = onToggleFullscreen,
+    onClosePip: () -> Unit = onToggleFullscreen,
     onEpisodeEnded: () -> Unit,
     onPositionChanged: (Long) -> Unit,
     onProgressUpdated: (Long, Long) -> Unit = { _, _ -> },
+    onSelectStream: (Int) -> Unit = {},
+    onSelectSeason: (Int) -> Unit = {},
+    onSelectEpisode: (Int, Int) -> Unit = { _, _ -> },
     onSelectAudioLanguage: (String) -> Unit = {},
     onEmbeddedAudioTracksChanged: (List<String>, String) -> Unit = { _, _ -> },
     onStreamErrorOrTimeout: () -> Unit
@@ -938,6 +1116,7 @@ private fun LumiNativeProVideoPlayer(
     var showQualityDialog by remember { mutableStateOf(false) }
     var showAudioSubDialog by remember { mutableStateOf(false) }
     var showServerDrawer by remember { mutableStateOf(false) }
+    var showEpisodesDrawer by remember { mutableStateOf(false) }
     var showAudioOnlyDrawer by remember { mutableStateOf(false) }
     var showSubtitleStudioDrawer by remember { mutableStateOf(false) }
     var subtitleStyleConfig by remember { mutableStateOf(SubtitleStyleConfig()) }
@@ -957,13 +1136,15 @@ private fun LumiNativeProVideoPlayer(
     var currentTracksSnapshot by remember { mutableStateOf<Tracks?>(null) }
     var appliedResumeToken by remember { mutableLongStateOf(-1L) }
 
-    // Automatically unlock screen if user exits fullscreen
-    LaunchedEffect(isFullscreen) {
-        if (!isFullscreen) {
+    // Automatically unlock screen and close drawers when leaving fullscreen or entering PiP
+    LaunchedEffect(isFullscreen, isPipMode) {
+        if (!isFullscreen || isPipMode) {
             isScreenLocked = false
+            showSpeedDialog = false
             showAudioSubDialog = false
             showQualityDialog = false
             showServerDrawer = false
+            showEpisodesDrawer = false
             showAudioOnlyDrawer = false
             showSubtitleStudioDrawer = false
         }
@@ -1205,21 +1386,45 @@ private fun LumiNativeProVideoPlayer(
     // Position ticker
     LaunchedEffect(exoPlayer) {
         while (true) {
-            currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (!isScrubbing) {
+                currentPos = pos
+            }
             duration = exoPlayer.duration.coerceAtLeast(0L)
             isPlaying = exoPlayer.isPlaying
-            if (currentPos > 0L) {
+            if (pos > 0L) {
                 hasRenderedFirstFrame = true
-                latestOnPositionChanged(currentPos)
-                latestOnProgressUpdated(currentPos, duration)
+                latestOnPositionChanged(pos)
+                latestOnProgressUpdated(pos, duration)
             }
             delay(500L)
         }
     }
 
     // Auto-hide controls after 3.8s when playing and no overlay drawer is open
-    LaunchedEffect(showControls, isPlaying, showSpeedDialog, showQualityDialog, showAudioSubDialog) {
-        if (showControls && isPlaying && !showSpeedDialog && !showQualityDialog && !showAudioSubDialog) {
+    LaunchedEffect(
+        showControls,
+        isPlaying,
+        isScrubbing,
+        showSpeedDialog,
+        showQualityDialog,
+        showAudioSubDialog,
+        showServerDrawer,
+        showEpisodesDrawer,
+        showAudioOnlyDrawer,
+        showSubtitleStudioDrawer
+    ) {
+        if (showControls &&
+            isPlaying &&
+            !isScrubbing &&
+            !showSpeedDialog &&
+            !showQualityDialog &&
+            !showAudioSubDialog &&
+            !showServerDrawer &&
+            !showEpisodesDrawer &&
+            !showAudioOnlyDrawer &&
+            !showSubtitleStudioDrawer
+        ) {
             delay(3800L)
             showControls = false
         }
@@ -1485,12 +1690,23 @@ private fun LumiNativeProVideoPlayer(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(isScreenLocked, showSpeedDialog, showQualityDialog, showAudioSubDialog) {
+            .pointerInput(
+                isPipMode,
+                isScreenLocked,
+                showSpeedDialog,
+                showQualityDialog,
+                showAudioSubDialog,
+                showServerDrawer,
+                showEpisodesDrawer,
+                showAudioOnlyDrawer,
+                showSubtitleStudioDrawer
+            ) {
+                val blocked = isPipMode || isScreenLocked || showSpeedDialog || showQualityDialog ||
+                    showAudioSubDialog || showServerDrawer || showEpisodesDrawer ||
+                    showAudioOnlyDrawer || showSubtitleStudioDrawer
+                if (blocked) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    if (isScreenLocked || showSpeedDialog || showQualityDialog || showAudioSubDialog) {
-                        return@awaitEachGesture
-                    }
                     if (down.position.x < size.width * 0.5f) {
                         return@awaitEachGesture
                     }
@@ -1523,10 +1739,28 @@ private fun LumiNativeProVideoPlayer(
                     }
                 }
             }
-            .pointerInput(isFullscreen, isScreenLocked, showSpeedDialog, showQualityDialog, showAudioSubDialog) {
+            .pointerInput(
+                isPipMode,
+                isFullscreen,
+                isScreenLocked,
+                showSpeedDialog,
+                showQualityDialog,
+                showAudioSubDialog,
+                showServerDrawer,
+                showEpisodesDrawer,
+                showAudioOnlyDrawer,
+                showSubtitleStudioDrawer
+            ) {
+                if (isPipMode) return@pointerInput
+                val anyDrawerOpen = showServerDrawer || showEpisodesDrawer ||
+                    showAudioOnlyDrawer || showSubtitleStudioDrawer
                 detectTapGestures(
                     onTap = {
                         when {
+                            showServerDrawer -> showServerDrawer = false
+                            showEpisodesDrawer -> showEpisodesDrawer = false
+                            showAudioOnlyDrawer -> showAudioOnlyDrawer = false
+                            showSubtitleStudioDrawer -> showSubtitleStudioDrawer = false
                             showAudioSubDialog -> showAudioSubDialog = false
                             showQualityDialog -> showQualityDialog = false
                             showSpeedDialog -> showSpeedDialog = false
@@ -1534,7 +1768,7 @@ private fun LumiNativeProVideoPlayer(
                         }
                     },
                     onDoubleTap = { offset ->
-                        if (isScreenLocked || showAudioSubDialog || showQualityDialog || showSpeedDialog) {
+                        if (isScreenLocked || anyDrawerOpen || showAudioSubDialog || showQualityDialog || showSpeedDialog) {
                             return@detectTapGestures
                         }
                         val width = size.width
@@ -1548,8 +1782,22 @@ private fun LumiNativeProVideoPlayer(
                     }
                 )
             }
-            .pointerInput(isFullscreen, isScreenLocked, showSpeedDialog, showQualityDialog, showAudioSubDialog) {
-                if (!isFullscreen || isScreenLocked || showSpeedDialog || showQualityDialog || showAudioSubDialog) {
+            .pointerInput(
+                isPipMode,
+                isFullscreen,
+                isScreenLocked,
+                showSpeedDialog,
+                showQualityDialog,
+                showAudioSubDialog,
+                showServerDrawer,
+                showEpisodesDrawer,
+                showAudioOnlyDrawer,
+                showSubtitleStudioDrawer
+            ) {
+                if (isPipMode || !isFullscreen || isScreenLocked || showSpeedDialog || showQualityDialog ||
+                    showAudioSubDialog || showServerDrawer || showEpisodesDrawer ||
+                    showAudioOnlyDrawer || showSubtitleStudioDrawer
+                ) {
                     return@pointerInput
                 }
                 var isRightSideGesture = true
@@ -1647,6 +1895,22 @@ private fun LumiNativeProVideoPlayer(
                     view.resizeMode = resizeMode
                     view.requestLayout()
                 }
+                view.subtitleView?.let { sv ->
+                    sv.setApplyEmbeddedStyles(false)
+                    sv.setApplyEmbeddedFontSizes(false)
+                    sv.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleStyleConfig.fontSizeSp)
+                    sv.setBottomPaddingFraction(subtitleStyleConfig.bottomPaddingFraction)
+                    sv.setStyle(
+                        CaptionStyleCompat(
+                            subtitleStyleConfig.textColor.toArgb(),
+                            Color.Black.copy(alpha = subtitleStyleConfig.bgOpacity).toArgb(),
+                            android.graphics.Color.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                            android.graphics.Color.BLACK,
+                            null
+                        )
+                    )
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -1654,11 +1918,71 @@ private fun LumiNativeProVideoPlayer(
         if (isBuffering) {
             CircularProgressIndicator(
                 color = AnimeEmerald,
-                strokeWidth = 3.dp,
+                strokeWidth = if (isPipMode) 2.dp else 3.dp,
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(if (isPipMode) 22.dp else 42.dp)
                     .align(Alignment.Center)
             )
+        }
+
+        if (isPipMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(onClick = onExpandFromPip)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                ) {
+                    IconButton(
+                        onClick = onExpandFromPip,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.62f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInFull,
+                            contentDescription = "Expand",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onClosePip,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.62f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = togglePlayPause,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.62f))
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = Color.White,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
         }
 
         // Top-Center Floating 2x Hold Speed Pill
@@ -1766,7 +2090,15 @@ private fun LumiNativeProVideoPlayer(
 
         // Main HUD Overlay (Portrait vs Fullscreen + Tap-to-Lock)
         AnimatedVisibility(
-            visible = showControls && !showSpeedDialog && !showQualityDialog && !showAudioSubDialog,
+            visible = !isPipMode &&
+                showControls &&
+                !showSpeedDialog &&
+                !showQualityDialog &&
+                !showAudioSubDialog &&
+                !showServerDrawer &&
+                !showEpisodesDrawer &&
+                !showAudioOnlyDrawer &&
+                !showSubtitleStudioDrawer,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -1852,7 +2184,13 @@ private fun LumiNativeProVideoPlayer(
 
                         SlimVideoSeekBar(
                             value = if (duration > 0L) (currentPos.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f,
+                            onScrubbingChange = { isScrubbing = it },
                             onValueChange = { fraction ->
+                                if (duration > 0L) {
+                                    currentPos = (fraction * duration).toLong()
+                                }
+                            },
+                            onValueChangeFinished = { fraction ->
                                 if (duration > 0L) {
                                     val newPos = (fraction * duration).toLong()
                                     currentPos = newPos
@@ -1912,7 +2250,7 @@ private fun LumiNativeProVideoPlayer(
                             )
                         )
                 ) {
-                    // Fullscreen Top Bar: < Back + Clean 2-Line Title (S1-E4) | Globe Server + Episodes pill
+                    // Fullscreen Top Bar: < Back + Clean 2-Line Title | Globe Server + Episodes pill
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1921,7 +2259,7 @@ private fun LumiNativeProVideoPlayer(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
-                            onClick = onToggleFullscreen,
+                            onClick = onMinimizeToPip,
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
@@ -1932,30 +2270,18 @@ private fun LumiNativeProVideoPlayer(
                             )
                         }
                         Spacer(modifier = Modifier.width(6.dp))
-                        val headerParts = remember(title) {
-                            val sep = title.indexOf("•")
-                            if (sep > 0) {
-                                val showPart = title.substring(0, sep).trim()
-                                val epPart = title.substring(sep + 1).trim()
-                                val sMatch = Regex("""S(\d+)""", RegexOption.IGNORE_CASE).find(epPart)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
-                                val eMatch = Regex("""E(?:P)?\s*(\d+)""", RegexOption.IGNORE_CASE).find(epPart)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
-                                formatCleanEpisodeHeader(showPart, epPart, sMatch, eMatch, epPart.contains("Movie", true))
-                            } else {
-                                title to ""
-                            }
-                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = headerParts.first,
+                                text = headerTitle,
                                 color = Color.White,
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (headerParts.second.isNotBlank()) {
+                            if (headerSubtitle.isNotBlank()) {
                                 Text(
-                                    text = headerParts.second,
+                                    text = headerSubtitle,
                                     color = Color.White.copy(alpha = 0.62f),
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Medium,
@@ -1978,25 +2304,27 @@ private fun LumiNativeProVideoPlayer(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = Color.White.copy(alpha = 0.14f),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable {
-                                    showControls = false
-                                    onEpisodeEnded()
-                                }
-                        ) {
-                            Text(
-                                text = "Episodes",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                            )
+                        if (!isMovie) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color.White.copy(alpha = 0.14f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        showControls = false
+                                        showEpisodesDrawer = true
+                                    }
+                            ) {
+                                Text(
+                                    text = "Episodes",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
                         }
                     }
 
@@ -2064,7 +2392,13 @@ private fun LumiNativeProVideoPlayer(
 
                             SlimVideoSeekBar(
                                 value = if (duration > 0L) (currentPos.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f,
+                                onScrubbingChange = { isScrubbing = it },
                                 onValueChange = { fraction ->
+                                    if (duration > 0L) {
+                                        currentPos = (fraction * duration).toLong()
+                                    }
+                                },
+                                onValueChangeFinished = { fraction ->
                                     if (duration > 0L) {
                                         val newPos = (fraction * duration).toLong()
                                         currentPos = newPos
@@ -2506,28 +2840,50 @@ private fun LumiNativeProVideoPlayer(
             }
         }
 
-        // ==================== SEPARATED SERVER / AUDIO / SUBTITLE STUDIO DRAWERS ====================
+        // ==================== SEPARATED SERVER / EPISODES / AUDIO / SUBTITLE STUDIO DRAWERS ====================
         if (showServerDrawer) {
-            val currentAsAnimeStream = remember(stream) {
-                AnimeStream(
-                    label = "Active Server",
-                    langs = availableAudioLanguages,
-                    url = stream.url,
-                    type = com.movime.hub.model.AnimeStreamType.VIDEO,
-                    kind = if (stream.isHls) com.movime.hub.model.AnimeStreamKind.HLS else com.movime.hub.model.AnimeStreamKind.VIDEO,
-                    refererUrl = stream.referer,
-                    embedPageUrl = stream.url,
-                    userAgent = stream.headers["User-Agent"].orEmpty(),
-                    sourceName = "",
-                    qualityLabel = stream.qualityVariants.firstOrNull()?.label.orEmpty(),
-                    headers = stream.headers
+            val fallbackSingle = remember(stream, availableAudioLanguages) {
+                listOf(
+                    AnimeStream(
+                        label = "Active Server",
+                        langs = availableAudioLanguages,
+                        url = stream.url,
+                        type = com.movime.hub.model.AnimeStreamType.VIDEO,
+                        kind = if (stream.isHls) com.movime.hub.model.AnimeStreamKind.HLS else com.movime.hub.model.AnimeStreamKind.VIDEO,
+                        refererUrl = stream.referer,
+                        embedPageUrl = stream.url,
+                        userAgent = stream.headers["User-Agent"].orEmpty(),
+                        sourceName = "",
+                        qualityLabel = stream.qualityVariants.firstOrNull()?.label.orEmpty(),
+                        headers = stream.headers
+                    )
                 )
             }
+            val serverList = if (allStreams.isNotEmpty()) allStreams else fallbackSingle
             PlayerServerDrawer(
-                streams = listOf(currentAsAnimeStream),
-                activeStreamIndex = 0,
-                onSelectStream = { _ -> onStreamErrorOrTimeout() },
+                streams = serverList,
+                activeStreamIndex = if (allStreams.isNotEmpty()) activeStreamIndex else 0,
+                onSelectStream = { idx ->
+                    if (allStreams.isNotEmpty()) {
+                        onSelectStream(idx)
+                    } else {
+                        onStreamErrorOrTimeout()
+                    }
+                },
                 onDismiss = { showServerDrawer = false }
+            )
+        }
+
+        if (showEpisodesDrawer && !isMovie) {
+            PlayerEpisodesDrawer(
+                seasonsMap = seasonsMap,
+                browsingSeasonNum = browsingSeasonNum,
+                playingSeasonNum = playingSeasonNum,
+                playingEpIndex = playingEpIndex,
+                isLoadingSeason = isLoadingSeason,
+                onSelectSeason = onSelectSeason,
+                onSelectEpisode = onSelectEpisode,
+                onDismiss = { showEpisodesDrawer = false }
             )
         }
 
@@ -2816,11 +3172,16 @@ private fun LumiNativeProVideoPlayer(
 private fun SlimVideoSeekBar(
     value: Float,
     onValueChange: (Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onScrubbingChange: (Boolean) -> Unit = {},
+    onValueChangeFinished: (Float) -> Unit = onValueChange
 ) {
     val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestOnScrubbingChange by rememberUpdatedState(onScrubbingChange)
+    val latestOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
     var isDragging by remember { mutableStateOf(false) }
-    val fraction = value.coerceIn(0f, 1f)
+    var lastDragFraction by remember { mutableFloatStateOf(value.coerceIn(0f, 1f)) }
+    val fraction = if (isDragging) lastDragFraction else value.coerceIn(0f, 1f)
     val trackHeight = 2.dp
     val thumbSize = if (isDragging) 12.dp else 10.dp
 
@@ -2832,28 +3193,37 @@ private fun SlimVideoSeekBar(
                 detectTapGestures { offset ->
                     val w = size.width.coerceAtLeast(1).toFloat()
                     val newFraction = (offset.x / w).coerceIn(0f, 1f)
+                    lastDragFraction = newFraction
                     latestOnValueChange(newFraction)
+                    latestOnValueChangeFinished(newFraction)
                 }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { startOffset ->
                         isDragging = true
+                        latestOnScrubbingChange(true)
                         val w = size.width.coerceAtLeast(1).toFloat()
                         val newFraction = (startOffset.x / w).coerceIn(0f, 1f)
+                        lastDragFraction = newFraction
                         latestOnValueChange(newFraction)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         val w = size.width.coerceAtLeast(1).toFloat()
                         val newFraction = (change.position.x / w).coerceIn(0f, 1f)
+                        lastDragFraction = newFraction
                         latestOnValueChange(newFraction)
                     },
                     onDragEnd = {
+                        val finalFrac = lastDragFraction
                         isDragging = false
+                        latestOnValueChangeFinished(finalFrac)
+                        latestOnScrubbingChange(false)
                     },
                     onDragCancel = {
                         isDragging = false
+                        latestOnScrubbingChange(false)
                     }
                 )
             }
@@ -3334,12 +3704,28 @@ private fun LumiSnifferWebPlayer(
     refererUrl: String,
     streamHeaders: Map<String, String> = emptyMap(),
     title: String = "",
+    headerSubtitle: String = "",
+    isMovie: Boolean = false,
+    isPipMode: Boolean = false,
+    allStreams: List<AnimeStream> = emptyList(),
+    activeStreamIndex: Int = 0,
+    seasonsMap: Map<Int, AnimeSeason> = emptyMap(),
+    browsingSeasonNum: Int = 1,
+    playingSeasonNum: Int = 1,
+    playingEpIndex: Int = 0,
+    isLoadingSeason: Boolean = false,
     resumePositionMs: Long = 0L,
     preferredAudioLanguage: String = "",
     availableAudioLanguages: List<String> = emptyList(),
     enableSniffing: Boolean = true,
     isFullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
+    onMinimizeToPip: () -> Unit = onToggleFullscreen,
+    onExpandFromPip: () -> Unit = onToggleFullscreen,
+    onClosePip: () -> Unit = onToggleFullscreen,
+    onSelectStream: (Int) -> Unit = {},
+    onSelectSeason: (Int) -> Unit = {},
+    onSelectEpisode: (Int, Int) -> Unit = { _, _ -> },
     onEpisodeEnded: () -> Unit = {},
     onPositionChanged: (Long) -> Unit = {},
     onSelectAudioLanguage: (String) -> Unit = {},
@@ -3406,17 +3792,21 @@ private fun LumiSnifferWebPlayer(
     var seekAnimText by remember { mutableStateOf<String?>(null) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showAudioSubDialog by remember { mutableStateOf(false) }
+    var showServerDrawer by remember { mutableStateOf(false) }
+    var showEpisodesDrawer by remember { mutableStateOf(false) }
 
     // Fullscreen vertical swipe gesture state (Right = Volume, Left = Brightness)
     var activeGestureType by remember { mutableStateOf(GestureIndicatorType.NONE) }
     var gestureLevel by remember { mutableFloatStateOf(0.5f) }
     var gestureReleaseToken by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(isFullscreen) {
-        if (!isFullscreen) {
+    LaunchedEffect(isFullscreen, isPipMode) {
+        if (!isFullscreen || isPipMode) {
             isScreenLocked = false
             showSpeedDialog = false
             showAudioSubDialog = false
+            showServerDrawer = false
+            showEpisodesDrawer = false
         }
     }
 
@@ -4188,7 +4578,7 @@ private fun LumiSnifferWebPlayer(
                 }
 
                 AnimatedVisibility(
-                    visible = showControls && !showSpeedDialog && !showAudioSubDialog,
+                    visible = !isPipMode && showControls && !showSpeedDialog && !showAudioSubDialog && !showServerDrawer && !showEpisodesDrawer,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.fillMaxSize()
@@ -4337,26 +4727,73 @@ private fun LumiSnifferWebPlayer(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 IconButton(
-                                    onClick = onToggleFullscreen,
+                                    onClick = onMinimizeToPip,
                                     modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "Exit Fullscreen",
+                                        contentDescription = "Minimize to PiP",
                                         tint = Color.White,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = title,
-                                    color = Color.White,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        color = Color.White,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (headerSubtitle.isNotBlank()) {
+                                        Text(
+                                            text = headerSubtitle,
+                                            color = Color.White.copy(alpha = 0.62f),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                IconButton(
+                                    onClick = {
+                                        showControls = false
+                                        showServerDrawer = true
+                                    },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Public,
+                                        contentDescription = "Switch Server",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                if (!isMovie) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = Color.White.copy(alpha = 0.14f),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable {
+                                                showControls = false
+                                                showEpisodesDrawer = true
+                                            }
+                                    ) {
+                                        Text(
+                                            text = "Episodes",
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
                             }
 
                             Column(
@@ -4757,6 +5194,31 @@ private fun LumiSnifferWebPlayer(
                         )
                     }
                 }
+
+                if (showServerDrawer && !isPipMode) {
+                    PlayerServerDrawer(
+                        streams = allStreams,
+                        activeStreamIndex = activeStreamIndex,
+                        onSelectStream = { idx ->
+                            showServerDrawer = false
+                            onSelectStream(idx)
+                        },
+                        onDismiss = { showServerDrawer = false }
+                    )
+                }
+
+                if (showEpisodesDrawer && !isMovie && !isPipMode) {
+                    PlayerEpisodesDrawer(
+                        seasonsMap = seasonsMap,
+                        browsingSeasonNum = browsingSeasonNum,
+                        playingSeasonNum = playingSeasonNum,
+                        playingEpIndex = playingEpIndex,
+                        isLoadingSeason = isLoadingSeason,
+                        onSelectSeason = onSelectSeason,
+                        onSelectEpisode = onSelectEpisode,
+                        onDismiss = { showEpisodesDrawer = false }
+                    )
+                }
             }
         }
 
@@ -4785,6 +5247,50 @@ private fun LumiSnifferWebPlayer(
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center
                     )
+                }
+            }
+        }
+
+        if (isPipMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(onClick = onExpandFromPip)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                ) {
+                    IconButton(
+                        onClick = onExpandFromPip,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.62f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInFull,
+                            contentDescription = "Expand",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onClosePip,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.62f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
             }
         }
