@@ -384,6 +384,7 @@ data class AnimeDetailUiState(
     val recommendations: List<EnrichedAnimeEntry> = emptyList(),
     val recommendationGenres: List<String> = emptyList(),
     val isPlayerExpanded: Boolean = false,
+    val isPipMinimized: Boolean = false,
     val isSwitchingEpisode: Boolean = false,
     val switchingEpisodeLabel: String = "",
     val showPlaySourceSheet: Boolean = false

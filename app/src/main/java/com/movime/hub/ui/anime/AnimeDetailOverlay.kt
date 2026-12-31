@@ -152,6 +152,12 @@ fun AnimeDetailOverlay(
     }
 
     // Apply orientation & immersive bars for fullscreen playback
+    LaunchedEffect(detailState.isPlayerExpanded) {
+        if (detailState.isPlayerExpanded) {
+            isFullscreen = true
+        }
+    }
+
     LaunchedEffect(isFullscreen) {
         applyAnimeFullscreenMode(activity, isFullscreen)
     }
@@ -164,6 +170,10 @@ fun AnimeDetailOverlay(
 
     BackHandler(enabled = true) {
         when {
+            detailState.isPlayerExpanded -> {
+                isFullscreen = false
+                onCollapsePlayer()
+            }
             isFullscreen -> isFullscreen = false
             detailState.showPlaySourceSheet -> onDismissPlaySourceSheet()
             showQuickNoteDialog -> showQuickNoteDialog = false
@@ -171,7 +181,6 @@ fun AnimeDetailOverlay(
             showDetailsSheet -> showDetailsSheet = false
             showSeasonMenu -> showSeasonMenu = false
             detailState.pickerMode != AnimePickerMode.NONE -> onClosePicker()
-            detailState.isPlayerExpanded -> onCollapsePlayer()
             else -> onClose()
         }
     }

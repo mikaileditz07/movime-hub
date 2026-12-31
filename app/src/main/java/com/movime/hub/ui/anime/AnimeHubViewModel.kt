@@ -1635,12 +1635,31 @@ class AnimeHubViewModel(
     }
 
     fun expandPlayer() {
-        _detailState.update { it.copy(isPlayerExpanded = true, showPlaySourceSheet = false) }
+        _detailState.update { it.copy(isPlayerExpanded = true, isPipMinimized = false, showPlaySourceSheet = false) }
     }
 
     fun collapsePlayer() {
         flushActiveWatchHistory(forceSync = true)
-        _detailState.update { it.copy(isPlayerExpanded = false, isSwitchingEpisode = false, switchingEpisodeLabel = "") }
+        _detailState.update {
+            it.copy(
+                isPlayerExpanded = false,
+                isPipMinimized = it.streams.isNotEmpty(),
+                isSwitchingEpisode = false,
+                switchingEpisodeLabel = ""
+            )
+        }
+    }
+
+    fun closePip() {
+        flushActiveWatchHistory(forceSync = true)
+        _detailState.update {
+            it.copy(
+                isPipMinimized = false,
+                isPlayerExpanded = false,
+                isSwitchingEpisode = false,
+                switchingEpisodeLabel = ""
+            )
+        }
     }
 
     fun playSelectedSource(streamIndex: Int, variantUrl: String? = null) {
@@ -1668,7 +1687,8 @@ class AnimeHubViewModel(
                 streams = updatedStreams,
                 activeStreamIndex = streamIndex.coerceIn(0, (updatedStreams.size - 1).coerceAtLeast(0)),
                 showPlaySourceSheet = false,
-                isPlayerExpanded = true
+                isPlayerExpanded = true,
+                isPipMinimized = false
             )
         }
     }

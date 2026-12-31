@@ -12,6 +12,11 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.media.AudioManager
+import android.media.audiofx.LoudnessEnhancer
+import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -932,8 +937,14 @@ private fun LumiNativeProVideoPlayer(
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
     var showAudioSubDialog by remember { mutableStateOf(false) }
+    var showServerDrawer by remember { mutableStateOf(false) }
+    var showAudioOnlyDrawer by remember { mutableStateOf(false) }
+    var showSubtitleStudioDrawer by remember { mutableStateOf(false) }
+    var subtitleStyleConfig by remember { mutableStateOf(SubtitleStyleConfig()) }
+    var isScrubbing by remember { mutableStateOf(false) }
     var isSubtitleDisabled by remember { mutableStateOf(false) }
     var isAutoQualitySelected by remember { mutableStateOf(true) }
+    var volumeBoostLevel by remember { mutableFloatStateOf(0.5f) } // 0f..2f (0%..200%)
 
     // Fullscreen vertical swipe gesture state (Right = Volume, Left = Brightness)
     var activeGestureType by remember { mutableStateOf(GestureIndicatorType.NONE) }
@@ -952,6 +963,9 @@ private fun LumiNativeProVideoPlayer(
             isScreenLocked = false
             showAudioSubDialog = false
             showQualityDialog = false
+            showServerDrawer = false
+            showAudioOnlyDrawer = false
+            showSubtitleStudioDrawer = false
         }
     }
 
@@ -1115,6 +1129,8 @@ private fun LumiNativeProVideoPlayer(
                     } else {
                         setMediaItem(mediaItem)
                     }
+                } else if (mediaItem.localConfiguration?.mimeType == androidx.media3.common.MimeTypes.APPLICATION_M3U8) {
+                    setMediaSource(HlsMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem))
                 } else {
                     setMediaItem(mediaItem)
                 }
@@ -1124,6 +1140,21 @@ private fun LumiNativeProVideoPlayer(
                 prepare()
                 playWhenReady = true
             }
+    }
+
+    // Attach Android LoudnessEnhancer for 100% -> 200% audio boost (0 mB .. 1800 mB)
+    val loudnessEnhancer = remember(exoPlayer) {
+        runCatching {
+            val sid = exoPlayer.audioSessionId
+            if (sid > 0 && sid != C.AUDIO_SESSION_ID_UNSET) {
+                LoudnessEnhancer(sid).apply { enabled = false }
+            } else null
+        }.getOrNull()
+    }
+    DisposableEffect(loudnessEnhancer) {
+        onDispose {
+            runCatching { loudnessEnhancer?.release() }
+        }
     }
 
     // Pause anime playback immediately when the app goes to background or is minimized
@@ -1161,7 +1192,7 @@ private fun LumiNativeProVideoPlayer(
     // Startup watchdog: only switch server if the manifest itself failed to load after 20s
     // (Never switch away from Ravok once its HLS manifest and 7 audio tracks have already loaded!)
     LaunchedEffect(exoPlayer) {
-        delay(20_000L)
+        delay(6_000L)
         val hasLoadedManifestOrTracks = currentTracksSnapshot != null ||
             audioTracks.isNotEmpty() ||
             videoQualities.isNotEmpty() ||
@@ -1530,7 +1561,8 @@ private fun LumiNativeProVideoPlayer(
                         if (isRightSideGesture) {
                             val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
                             val curVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC)?.coerceIn(0, maxVol) ?: 8
-                            dragFractionAccumulator = curVol.toFloat() / maxVol.toFloat()
+                            val baseFrac = curVol.toFloat() / maxVol.toFloat()
+                            dragFractionAccumulator = if (baseFrac >= 0.99f && volumeBoostLevel > 1f) volumeBoostLevel else baseFrac
                             gestureLevel = dragFractionAccumulator
                             activeGestureType = GestureIndicatorType.VOLUME
                         } else {
@@ -1556,17 +1588,27 @@ private fun LumiNativeProVideoPlayer(
                         change.consume()
                         val heightPx = size.height.coerceAtLeast(1).toFloat()
                         val delta = (-dragAmount) / (heightPx * 0.72f)
-                        dragFractionAccumulator = (dragFractionAccumulator + delta).coerceIn(0f, 1f)
-                        gestureLevel = dragFractionAccumulator
-
                         if (isRightSideGesture) {
+                            dragFractionAccumulator = (dragFractionAccumulator + delta * 1.45f).coerceIn(0f, 2f)
+                            gestureLevel = dragFractionAccumulator
+                            volumeBoostLevel = dragFractionAccumulator
                             activeGestureType = GestureIndicatorType.VOLUME
                             audioManager?.let { am ->
                                 val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                val targetVol = (dragFractionAccumulator * maxVol).roundToInt().coerceIn(0, maxVol)
+                                val normFrac = dragFractionAccumulator.coerceIn(0f, 1f)
+                                val targetVol = (normFrac * maxVol).roundToInt().coerceIn(0, maxVol)
                                 am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
                             }
+                            val boostFrac = (dragFractionAccumulator - 1f).coerceIn(0f, 1f)
+                            runCatching {
+                                loudnessEnhancer?.let { le ->
+                                    le.enabled = boostFrac > 0.01f
+                                    le.setTargetGain((boostFrac * 1800f).roundToInt())
+                                }
+                            }
                         } else {
+                            dragFractionAccumulator = (dragFractionAccumulator + delta).coerceIn(0f, 1f)
+                            gestureLevel = dragFractionAccumulator
                             activeGestureType = GestureIndicatorType.BRIGHTNESS
                             activity?.window?.let { win ->
                                 val lp = win.attributes
@@ -1690,6 +1732,15 @@ private fun LumiNativeProVideoPlayer(
                                 .clip(RoundedCornerShape(50))
                                 .background(Color.White)
                         )
+                        if (activeGestureType == GestureIndicatorType.VOLUME && gestureLevel > 1f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth((gestureLevel - 1f).coerceIn(0f, 1f))
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0xFF22C55E))
+                            )
+                        }
                     }
                 }
             }
@@ -1861,7 +1912,7 @@ private fun LumiNativeProVideoPlayer(
                             )
                         )
                 ) {
-                    // Fullscreen Top Bar: < Back chevron + Episode Title
+                    // Fullscreen Top Bar: < Back + Clean 2-Line Title (S1-E4) | Globe Server + Episodes pill
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1875,21 +1926,78 @@ private fun LumiNativeProVideoPlayer(
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Exit Fullscreen",
+                                contentDescription = "Minimize to PiP",
                                 tint = Color.White,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = title,
-                            color = Color.White,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
+                        val headerParts = remember(title) {
+                            val sep = title.indexOf("•")
+                            if (sep > 0) {
+                                val showPart = title.substring(0, sep).trim()
+                                val epPart = title.substring(sep + 1).trim()
+                                val sMatch = Regex("S(\d+)", RegexOption.IGNORE_CASE).find(epPart)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+                                val eMatch = Regex("E(?:P)?\s*(\d+)", RegexOption.IGNORE_CASE).find(epPart)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+                                formatCleanEpisodeHeader(showPart, epPart, sMatch, eMatch, epPart.contains("Movie", true))
+                            } else {
+                                title to ""
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = headerParts.first,
+                                color = Color.White,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (headerParts.second.isNotBlank()) {
+                                Text(
+                                    text = headerParts.second,
+                                    color = Color.White.copy(alpha = 0.62f),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        IconButton(
+                            onClick = {
+                                showControls = false
+                                showServerDrawer = true
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Public,
+                                contentDescription = "Switch Server",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.White.copy(alpha = 0.14f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable {
+                                    showControls = false
+                                    onEpisodeEnded()
+                                }
+                        ) {
+                            Text(
+                                text = "Episodes",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
                     }
 
                     // Left-Side "Tap to Lock" Control
@@ -2037,27 +2145,54 @@ private fun LumiNativeProVideoPlayer(
                                     )
                                 }
 
-                                // Language ([CC] Language -> opens two-column Audio & Subtitle overlay)
+                                // Separated Audio button
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable {
                                             showControls = false
-                                            showAudioSubDialog = true
+                                            showAudioOnlyDrawer = true
                                         }
                                         .padding(horizontal = 6.dp, vertical = 5.dp)
-                                        .testTag("player_language_btn")
+                                        .testTag("player_audio_btn")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Subtitles,
-                                        contentDescription = "Audio & Subtitles",
+                                        imageVector = Icons.Rounded.Audiotrack,
+                                        contentDescription = "Audio",
                                         tint = Color.White,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = "Language",
+                                        text = "Audio",
+                                        color = Color.White,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+
+                                // Separated Subtitle (CC) button -> opens 2-tab Subtitle Studio
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            showControls = false
+                                            showSubtitleStudioDrawer = true
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                                        .testTag("player_subtitle_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Subtitles,
+                                        contentDescription = "Subtitles",
+                                        tint = if (!isSubtitleDisabled && subtitleTracks.any { it.isSelected }) Color(0xFF22C55E) else Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "CC",
                                         color = Color.White,
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.SemiBold
@@ -2369,6 +2504,115 @@ private fun LumiNativeProVideoPlayer(
                     }
                 }
             }
+        }
+
+        // ==================== SEPARATED SERVER / AUDIO / SUBTITLE STUDIO DRAWERS ====================
+        if (showServerDrawer) {
+            val currentAsAnimeStream = remember(stream) {
+                AnimeStream(
+                    label = "Active Server",
+                    langs = availableAudioLanguages,
+                    url = stream.url,
+                    type = com.movime.hub.model.AnimeStreamType.VIDEO,
+                    kind = if (stream.isHls) com.movime.hub.model.AnimeStreamKind.HLS else com.movime.hub.model.AnimeStreamKind.VIDEO,
+                    refererUrl = stream.referer,
+                    embedPageUrl = stream.url,
+                    userAgent = stream.headers["User-Agent"].orEmpty(),
+                    sourceName = "",
+                    qualityLabel = stream.qualityVariants.firstOrNull()?.label.orEmpty(),
+                    headers = stream.headers
+                )
+            }
+            PlayerServerDrawer(
+                streams = listOf(currentAsAnimeStream),
+                activeStreamIndex = 0,
+                onSelectStream = { _ -> onStreamErrorOrTimeout() },
+                onDismiss = { showServerDrawer = false }
+            )
+        }
+
+        if (showAudioOnlyDrawer) {
+            val audioOpts = remember(audioTracks, availableAudioLanguages) {
+                buildList {
+                    audioTracks.forEach { if (it.label.isNotBlank() && none { e -> e.equals(it.label, true) }) add(it.label) }
+                    availableAudioLanguages.forEach { if (it.isNotBlank() && none { e -> e.equals(it, true) }) add(it) }
+                }
+            }
+            PlayerAudioOnlyDrawer(
+                audioOptions = audioOpts,
+                selectedAudio = preferredAudioLanguage.ifBlank { audioOpts.firstOrNull().orEmpty() },
+                onSelectAudio = { lang ->
+                    val tracks = currentTracksSnapshot ?: exoPlayer.currentTracks
+                    applyAudioTrackSelection(exoPlayer, tracks, lang)
+                    if (audioOpts.isNotEmpty()) {
+                        latestOnEmbeddedAudioTracksChanged(audioOpts, lang)
+                    }
+                    latestOnSelectAudioLanguage(lang)
+                },
+                onDismiss = { showAudioOnlyDrawer = false }
+            )
+        }
+
+        if (showSubtitleStudioDrawer) {
+            val subLabels = remember(subtitleTracks) { subtitleTracks.map { it.label } }
+            val activeSubIdx = if (isSubtitleDisabled) -1 else subtitleTracks.indexOfFirst { it.isSelected }
+            PlayerSubtitleStudioDrawer(
+                subtitleLabels = subLabels,
+                selectedSubtitleIndex = activeSubIdx,
+                styleConfig = subtitleStyleConfig,
+                onSelectSubtitle = { idx ->
+                    if (idx < 0) {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            .build()
+                        isSubtitleDisabled = true
+                    } else {
+                        subtitleTracks.getOrNull(idx)?.let { sub ->
+                            val grp = (currentTracksSnapshot ?: exoPlayer.currentTracks)
+                                .groups
+                                .getOrNull(sub.groupIndex)
+                                ?.mediaTrackGroup
+                            if (grp != null) {
+                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                    .addOverride(TrackSelectionOverride(grp, listOf(sub.trackIndex)))
+                                    .build()
+                                isSubtitleDisabled = false
+                            }
+                        }
+                    }
+                },
+                onLocalSubtitlePicked = { uri ->
+                    runCatching {
+                        val subCfg = MediaItem.SubtitleConfiguration.Builder(uri)
+                            .setMimeType(
+                                if (uri.toString().lowercase(Locale.US).contains(".vtt"))
+                                    androidx.media3.common.MimeTypes.TEXT_VTT
+                                else
+                                    androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
+                            )
+                            .setLanguage("en")
+                            .setLabel("Local Subtitle")
+                            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                            .build()
+                        val curPos = exoPlayer.currentPosition
+                        val curItem = exoPlayer.currentMediaItem ?: return@runCatching
+                        val updatedItem = curItem.buildUpon()
+                            .setSubtitleConfigurations(
+                                (curItem.localConfiguration?.subtitleConfigurations.orEmpty()) + subCfg
+                            )
+                            .build()
+                        exoPlayer.setMediaItem(updatedItem, curPos)
+                        exoPlayer.prepare()
+                        isSubtitleDisabled = false
+                    }
+                },
+                onStyleChanged = { subtitleStyleConfig = it },
+                onDismiss = { showSubtitleStudioDrawer = false }
+            )
         }
 
         // ==================== 2. IN-PLAYER RIGHT-SIDE QUALITY DRAWER ====================

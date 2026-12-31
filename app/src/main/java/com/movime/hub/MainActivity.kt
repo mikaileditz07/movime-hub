@@ -207,6 +207,29 @@ private fun MovimeHubRoot(
             )
         }
 
+        // Root-level floating PiP mini-player (persists across Home / Search / Library until closed with X)
+        if (detailState.isPipMinimized && !detailState.isPlayerExpanded && detailState.streams.isNotEmpty()) {
+            val (pipTitle, pipSub) = com.movime.hub.ui.anime.formatCleanEpisodeHeader(
+                showTitle = detailState.cleanTitle,
+                rawEpLabel = detailState.nowPlayingLabel,
+                seasonNum = detailState.playingSeasonNum,
+                epNum = detailState.playingEpisodes.getOrNull(detailState.playingEpIndex)?.epNum ?: (detailState.playingEpIndex + 1),
+                isMovie = detailState.isMovie
+            )
+            com.movime.hub.ui.anime.FloatingPipMiniPlayer(
+                title = pipTitle,
+                subtitle = pipSub,
+                isPlaying = true,
+                onTogglePlayPause = { animeViewModel.expandPlayer() },
+                onExpand = { animeViewModel.expandPlayer() },
+                onClose = { animeViewModel.closePip() },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 14.dp, bottom = 84.dp)
+            )
+        }
+
         // In-App Update Popup Modal
         val updateInfo = uiState.updateInfo
         if (uiState.showUpdateDialog && updateInfo != null) {
