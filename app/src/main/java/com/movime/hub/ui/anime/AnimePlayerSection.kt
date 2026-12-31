@@ -167,7 +167,9 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -1124,6 +1126,17 @@ private fun LumiNativeProVideoPlayer(
     var isSubtitleDisabled by remember { mutableStateOf(false) }
     var isAutoQualitySelected by remember { mutableStateOf(true) }
     var volumeBoostLevel by remember { mutableFloatStateOf(0.5f) } // 0f..2f (0%..200%)
+    var useSoftwareDecoder by remember(stream.url, stream.offlineDownloadId) { mutableStateOf(false) }
+    var decoderFallbackSeekMs by remember(stream.url, stream.offlineDownloadId) { mutableLongStateOf(-1L) }
+    var hasAutoFallenBackToSw by remember(stream.url, stream.offlineDownloadId) { mutableStateOf(false) }
+    var decoderNoticeText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(decoderNoticeText) {
+        if (decoderNoticeText != null) {
+            delay(2200L)
+            decoderNoticeText = null
+        }
+    }
 
     // Fullscreen vertical swipe gesture state (Right = Volume, Left = Brightness)
     var activeGestureType by remember { mutableStateOf(GestureIndicatorType.NONE) }
@@ -1177,7 +1190,7 @@ private fun LumiNativeProVideoPlayer(
     val activePlayHeaders = selectedVariant?.headers?.ifEmpty { stream.headers } ?: stream.headers
     val activePlayIsHls = selectedVariant?.isHls ?: stream.isHls
 
-    val exoPlayer = remember(stream.offlineDownloadId, activePlayUrl) {
+    val exoPlayer = remember(stream.offlineDownloadId, activePlayUrl, useSoftwareDecoder) {
         val downloadController = com.movime.hub.data.anime.AnimeDownloadController.getInstance(context)
         val offlineMediaItem = if (stream.offlineDownloadId.isNotBlank()) {
             downloadController.getCompletedMediaItem(stream.offlineDownloadId)
@@ -1291,7 +1304,36 @@ private fun LumiNativeProVideoPlayer(
             ""
         }
 
-        ExoPlayer.Builder(context)
+        val renderersFactory = DefaultRenderersFactory(context).apply {
+            setEnableDecoderFallback(true)
+            if (useSoftwareDecoder) {
+                setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+                setMediaCodecSelector(
+                    MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                        MediaCodecSelector.DEFAULT
+                            .getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+                            .sortedByDescending { info ->
+                                val lower = info.name.lowercase(Locale.US)
+                                info.softwareOnly ||
+                                    lower.startsWith("c2.android.") ||
+                                    lower.startsWith("omx.google.") ||
+                                    lower.contains(".sw.") ||
+                                    lower.contains("software")
+                            }
+                    }
+                )
+            } else {
+                setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            }
+        }
+
+        val initialSeekMs = when {
+            decoderFallbackSeekMs > 500L -> decoderFallbackSeekMs
+            pendingVariantSeekMs > 500L -> pendingVariantSeekMs
+            else -> resumePositionMs
+        }
+
+        ExoPlayer.Builder(context, renderersFactory)
             .setLoadControl(smoothLoadControl)
             .setMediaSourceFactory(msFactory)
             .setAudioAttributes(animeAudioAttributes, /* handleAudioFocus = */ true)
@@ -1315,9 +1357,10 @@ private fun LumiNativeProVideoPlayer(
                 } else {
                     setMediaItem(mediaItem)
                 }
-                if (resumePositionMs > 500L) {
-                    seekTo(resumePositionMs)
+                if (initialSeekMs > 500L) {
+                    seekTo(initialSeekMs)
                 }
+                playbackParameters = PlaybackParameters(playbackSpeed)
                 prepare()
                 playWhenReady = true
             }
@@ -1373,6 +1416,9 @@ private fun LumiNativeProVideoPlayer(
     // Startup watchdog: only switch server if the manifest itself failed to load after 20s
     // (Never switch away from Ravok once its HLS manifest and 7 audio tracks have already loaded!)
     LaunchedEffect(exoPlayer) {
+        if (decoderFallbackSeekMs > 0L) {
+            decoderFallbackSeekMs = -1L
+        }
         delay(6_000L)
         val hasLoadedManifestOrTracks = currentTracksSnapshot != null ||
             audioTracks.isNotEmpty() ||
@@ -1456,6 +1502,46 @@ private fun LumiNativeProVideoPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val isDecoderOrParseFailure = when (error.errorCode) {
+                    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+                    PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> true
+                    else -> {
+                        val errText = buildString {
+                            append(error.message.orEmpty()).append(' ')
+                            append(error.cause?.javaClass?.simpleName.orEmpty()).append(' ')
+                            append(error.cause?.message.orEmpty())
+                        }.lowercase(Locale.US)
+                        errText.contains("mediacodec") ||
+                            errText.contains("decoder") ||
+                            errText.contains("codec") ||
+                            errText.contains("hevc") ||
+                            errText.contains("10bit") ||
+                            errText.contains("10-bit")
+                    }
+                }
+
+                // Smart HW -> SW automatic fallback at exact playback position
+                if (!useSoftwareDecoder && !hasAutoFallenBackToSw && isDecoderOrParseFailure) {
+                    decoderFallbackSeekMs = exoPlayer.currentPosition.coerceAtLeast(currentPos).coerceAtLeast(0L)
+                    exoErrorRetryCount = 0
+                    hasAutoFallenBackToSw = true
+                    useSoftwareDecoder = true
+                    decoderNoticeText = "Switched to SW decoder"
+                    android.widget.Toast.makeText(
+                        context,
+                        "Switched to SW decoder",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                    return
+                }
+
                 // Auto-retry in place inside custom ExoPlayer before ever switching servers
                 if (exoErrorRetryCount < 2 || hasRenderedFirstFrame) {
                     exoErrorRetryCount += 1
@@ -2009,6 +2095,34 @@ private fun LumiNativeProVideoPlayer(
             }
         }
 
+        // Top-Center Brief Decoder Mode Indicator Pill (auto SW fallback / manual toggle)
+        AnimatedVisibility(
+            visible = !isPipMode && decoderNoticeText != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 60.dp)
+        ) {
+            Surface(
+                color = Color(0xE614181F),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.border(
+                    1.dp,
+                    if (useSoftwareDecoder) Color(0xFF22C55E).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.22f),
+                    RoundedCornerShape(999.dp)
+                )
+            ) {
+                Text(
+                    text = decoderNoticeText.orEmpty(),
+                    color = if (useSoftwareDecoder) Color(0xFF86EFAC) else Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+            }
+        }
+
         // Top-Center Floating Volume / Brightness Pill Indicator (Fullscreen Swipe Feedback)
         AnimatedVisibility(
             visible = activeGestureType != GestureIndicatorType.NONE,
@@ -2290,6 +2404,35 @@ private fun LumiNativeProVideoPlayer(
                             }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (useSoftwareDecoder) Color(0xFF22C55E).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.14f),
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (useSoftwareDecoder) Color(0xFF22C55E).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.22f)
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable {
+                                    val savedPos = exoPlayer.currentPosition.coerceAtLeast(currentPos).coerceAtLeast(0L)
+                                    decoderFallbackSeekMs = savedPos
+                                    exoErrorRetryCount = 0
+                                    val nextSw = !useSoftwareDecoder
+                                    if (nextSw) hasAutoFallenBackToSw = true
+                                    useSoftwareDecoder = nextSw
+                                    decoderNoticeText = if (nextSw) "Switched to SW decoder" else "Switched to HW decoder"
+                                }
+                                .testTag("player_hw_sw_toggle")
+                        ) {
+                            Text(
+                                text = if (useSoftwareDecoder) "SW" else "HW",
+                                color = if (useSoftwareDecoder) Color(0xFF86EFAC) else Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
                         IconButton(
                             onClick = {
                                 showControls = false
