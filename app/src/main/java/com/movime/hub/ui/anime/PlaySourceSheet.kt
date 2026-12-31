@@ -138,7 +138,7 @@ fun buildCleanSourceOptions(streams: List<AnimeStream>): List<CleanSourceOption>
             }
         } else {
             val effUrl = st.url.trim().ifBlank { st.embedPageUrl.trim() }
-            if (!isValidPlayableUrl(effUrl, st.offlineDownloadId)) return@forEach
+            if (!isValidPlayableUrl(effUrl, st.offlineDownloadId)) return@forEachIndexed
             val isDirect = st.offlineDownloadId.isNotBlank() || st.kind != AnimeStreamKind.EMBED
             val normRes = normalizeQualityChip(st.qualityLabel.ifBlank { if (isDirect) "HD" else "WEB" })
             val rank = qualityRank(normRes)
