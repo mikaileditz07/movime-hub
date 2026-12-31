@@ -1937,8 +1937,8 @@ private fun LumiNativeProVideoPlayer(
                             if (sep > 0) {
                                 val showPart = title.substring(0, sep).trim()
                                 val epPart = title.substring(sep + 1).trim()
-                                val sMatch = Regex("S(\d+)", RegexOption.IGNORE_CASE).find(epPart)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
-                                val eMatch = Regex("E(?:P)?\s*(\d+)", RegexOption.IGNORE_CASE).find(epPart)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+                                val sMatch = Regex("""S(\d+)""", RegexOption.IGNORE_CASE).find(epPart)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+                                val eMatch = Regex("""E(?:P)?\s*(\d+)""", RegexOption.IGNORE_CASE).find(epPart)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
                                 formatCleanEpisodeHeader(showPart, epPart, sMatch, eMatch, epPart.contains("Movie", true))
                             } else {
                                 title to ""
@@ -2533,7 +2533,7 @@ private fun LumiNativeProVideoPlayer(
 
         if (showAudioOnlyDrawer) {
             val audioOpts = remember(audioTracks, availableAudioLanguages) {
-                buildList {
+                buildList<String> {
                     audioTracks.forEach { if (it.label.isNotBlank() && none { e -> e.equals(it.label, true) }) add(it.label) }
                     availableAudioLanguages.forEach { if (it.isNotBlank() && none { e -> e.equals(it, true) }) add(it) }
                 }
