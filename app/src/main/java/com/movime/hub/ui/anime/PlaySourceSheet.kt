@@ -25,6 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -56,76 +59,142 @@ data class CleanSourceOption(
     val streamIndex: Int,
     val stream: AnimeStream,
     val variant: AnimeStreamQualityVariant?,
+    val effectiveUrl: String,
     val resolutionBadge: String,
     val resolutionRank: Int,
     val sizeBytes: Long,
     val formatLabel: String,
     val hasCc: Boolean,
-    val languageLabel: String
+    val languageLabel: String,
+    val allLanguages: List<String>,
+    val isDirectPlayable: Boolean,
+    val isHindiAudio: Boolean,
+    val bestTier: Int
 )
 
 private val QUALITY_FILTER_CHIPS = listOf("All", "1080p", "720p", "480p", "360p")
+
+private fun isValidPlayableUrl(url: String, offlineId: String): Boolean {
+    if (offlineId.isNotBlank()) return true
+    val clean = url.trim()
+    return clean.startsWith("http://", ignoreCase = true) ||
+        clean.startsWith("https://", ignoreCase = true) ||
+        clean.startsWith("offline://", ignoreCase = true)
+}
 
 fun buildCleanSourceOptions(streams: List<AnimeStream>): List<CleanSourceOption> {
     val minValidVideoSizeBytes = 5L * 1024L * 1024L
     val raw = mutableListOf<CleanSourceOption>()
     streams.forEachIndexed { idx, st ->
         val hasSubs = st.subtitles.isNotEmpty()
+        val streamLangs = st.langs
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("Original Audio", true) && !it.equals("Unknown", true) }
+            .distinctBy { it.lowercase(Locale.US) }
+
         if (st.qualityVariants.isNotEmpty()) {
             st.qualityVariants.forEach { v ->
+                val effUrl = v.url.trim().ifBlank { st.url.trim() }
+                if (!isValidPlayableUrl(effUrl, st.offlineDownloadId)) return@forEach
                 val normRes = normalizeQualityChip(v.label)
+                val rank = qualityRank(normRes)
                 val rawSize = if (v.sizeBytes > 0L) v.sizeBytes else st.sizeBytes
                 val safeSize = if (rawSize >= minValidVideoSizeBytes) rawSize else 0L
+                val vLang = v.language.trim().takeIf { it.isNotBlank() && !it.equals("Original Audio", true) }
+                val langs = buildList {
+                    if (vLang != null) add(vLang)
+                    streamLangs.forEach { l -> if (none { it.equals(l, true) }) add(l) }
+                }
+                val isHindi = langs.any { it.contains("hindi", ignoreCase = true) } ||
+                    st.label.contains("hindi", ignoreCase = true)
+                val isDirect = st.offlineDownloadId.isNotBlank() || v.isHls || effUrl.contains(".m3u8", true) || effUrl.contains(".mp4", true) || st.kind != AnimeStreamKind.EMBED
+                val tier = when {
+                    isHindi && rank >= 720 -> 3
+                    rank >= 720 -> 2
+                    else -> 1
+                }
                 raw.add(
                     CleanSourceOption(
                         streamIndex = idx,
                         stream = st,
                         variant = v,
+                        effectiveUrl = effUrl,
                         resolutionBadge = normRes,
-                        resolutionRank = qualityRank(normRes),
+                        resolutionRank = rank,
                         sizeBytes = safeSize,
-                        formatLabel = if (v.isHls) "HLS" else v.format.ifBlank { "MP4" }.uppercase(Locale.US),
+                        formatLabel = when {
+                            st.offlineDownloadId.isNotBlank() -> "OFFLINE"
+                            v.isHls -> "HLS"
+                            else -> v.format.ifBlank { "MP4" }.uppercase(Locale.US)
+                        },
                         hasCc = v.hasSubtitles || hasSubs,
-                        languageLabel = v.language.takeIf { it.isNotBlank() && !it.equals("Original Audio", true) }
-                            ?: st.langs.firstOrNull().orEmpty()
+                        languageLabel = langs.joinToString(" · "),
+                        allLanguages = langs,
+                        isDirectPlayable = isDirect,
+                        isHindiAudio = isHindi,
+                        bestTier = tier
                     )
                 )
             }
-        } else if (st.kind != AnimeStreamKind.EMBED || st.offlineDownloadId.isNotBlank()) {
-            val normRes = normalizeQualityChip(st.qualityLabel.ifBlank { "HD" })
-            val safeSize = if (st.sizeBytes >= minValidVideoSizeBytes) st.sizeBytes else 0L
+        } else {
+            val effUrl = st.url.trim().ifBlank { st.embedPageUrl.trim() }
+            if (!isValidPlayableUrl(effUrl, st.offlineDownloadId)) return@forEach
+            val isDirect = st.offlineDownloadId.isNotBlank() || st.kind != AnimeStreamKind.EMBED
+            val normRes = normalizeQualityChip(st.qualityLabel.ifBlank { if (isDirect) "HD" else "WEB" })
+            val rank = qualityRank(normRes)
+            val safeSize = if (isDirect && st.sizeBytes >= minValidVideoSizeBytes) st.sizeBytes else 0L
+            val isHindi = streamLangs.any { it.contains("hindi", ignoreCase = true) } ||
+                st.label.contains("hindi", ignoreCase = true)
+            val tier = when {
+                isHindi && rank >= 720 -> 3
+                rank >= 720 -> 2
+                else -> 1
+            }
             raw.add(
                 CleanSourceOption(
                     streamIndex = idx,
                     stream = st,
                     variant = null,
-                    resolutionBadge = normRes,
-                    resolutionRank = qualityRank(normRes),
+                    effectiveUrl = effUrl,
+                    resolutionBadge = if (isDirect) normRes else "WEB",
+                    resolutionRank = if (isDirect) rank else 100,
                     sizeBytes = safeSize,
                     formatLabel = when {
                         st.offlineDownloadId.isNotBlank() -> "OFFLINE"
                         st.kind == AnimeStreamKind.HLS -> "HLS"
-                        else -> "MP4"
+                        st.kind == AnimeStreamKind.VIDEO -> "MP4"
+                        else -> "WEB"
                     },
                     hasCc = hasSubs,
-                    languageLabel = st.langs.firstOrNull().orEmpty()
+                    languageLabel = streamLangs.joinToString(" · "),
+                    allLanguages = streamLangs,
+                    isDirectPlayable = isDirect,
+                    isHindiAudio = isHindi,
+                    bestTier = tier
                 )
             )
         }
     }
 
-    // Deduplicate identical (resolution, sizeBucket, format, language) entries cleanly
+    // Rank strictly:
+    //   0. Offline / valid direct playable stream above web fallback
+    //   1. Hindi Dubbed + 1080p / 720p (bestTier == 3)
+    //   2. 1080p / 720p any audio (bestTier == 2)
+    //   3. Any other valid playable stream URL (bestTier == 1)
     return raw
         .sortedWith(
             compareByDescending<CleanSourceOption> { it.formatLabel == "OFFLINE" }
-                .thenByDescending { it.languageLabel.contains("hindi", ignoreCase = true) }
+                .thenByDescending { it.isDirectPlayable }
+                .thenByDescending { it.bestTier }
                 .thenByDescending { it.resolutionRank }
+                .thenByDescending { it.isHindiAudio }
                 .thenByDescending { it.sizeBytes > 0L }
-                .thenByDescending { it.formatLabel == "MP4" }
+                .thenByDescending { it.formatLabel == "MP4" || it.formatLabel == "HLS" }
+                .thenByDescending { it.hasCc }
         )
         .distinctBy { opt ->
             val sizeKey = if (opt.sizeBytes > 0L) opt.sizeBytes / (1024L * 1024L) else -1L
-            "${opt.resolutionBadge}|$sizeKey|${opt.formatLabel}|${opt.languageLabel.lowercase(Locale.US)}"
+            "${opt.resolutionBadge}|$sizeKey|${opt.formatLabel}|${opt.languageLabel.lowercase(Locale.US)}|${opt.effectiveUrl.substringBefore('?')}"
         }
 }
 
@@ -140,6 +209,7 @@ private fun normalizeQualityChip(raw: String): String {
         upper.contains("360") -> "360p"
         upper.contains("240") -> "240p"
         upper.contains("AUTO") -> "Auto"
+        upper.contains("WEB") -> "WEB"
         else -> "HD"
     }
 }
@@ -153,13 +223,16 @@ private fun qualityRank(badge: String): Int = when (badge.lowercase(Locale.US)) 
     "360p" -> 360
     "240p" -> 240
     "hd" -> 700
+    "auto" -> 600
+    "web" -> 100
     else -> 500
 }
 
 /**
  * Sleek dark-glass Bottom Sheet for selecting a Play Source (or Download Option)
- * with filter chips (`All`, `1080p`, `720p`, `480p`, `360p`), exact file size,
- * format badge (`MP4` / `HLS`), and `CC` subtitle tag. No provider branding shown.
+ * with quality + language filter chips (`All`, `1080p`, `720p`, `480p`, `360p`, `Hindi`, `English`, ...),
+ * smart `Best · Recommended` badge, exact file size, format badge (`MP4` / `HLS`),
+ * and `CC` subtitle tag. No provider branding shown.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -169,25 +242,59 @@ fun PlaySourceBottomSheet(
     streams: List<AnimeStream>,
     isLoading: Boolean,
     isDownloadMode: Boolean = false,
+    onRetry: (() -> Unit)? = null,
     onSelectOption: (CleanSourceOption) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val allOptions = remember(streams) { buildCleanSourceOptions(streams) }
+    val bestOptionKey = remember(allOptions) {
+        allOptions.firstOrNull { it.effectiveUrl.isNotBlank() || it.formatLabel == "OFFLINE" }?.effectiveUrl
+    }
+    val filterChips = remember(allOptions) {
+        val detectedLangs = allOptions
+            .flatMap { it.allLanguages }
+            .map { it.trim() }
+            .filter { it.length in 2..16 }
+            .distinctBy { it.lowercase(Locale.US) }
+            .sortedBy { lang ->
+                when {
+                    lang.equals("Hindi", true) -> 0
+                    lang.equals("English", true) -> 1
+                    lang.equals("Bengali", true) -> 2
+                    lang.equals("Japanese", true) -> 3
+                    else -> 10
+                }
+            }
+            .take(5)
+        buildList {
+            addAll(QUALITY_FILTER_CHIPS)
+            detectedLangs.forEach { lang ->
+                if (none { it.equals(lang, ignoreCase = true) }) add(lang)
+            }
+        }
+    }
     var selectedFilter by remember { mutableStateOf("All") }
 
     val filteredOptions = remember(allOptions, selectedFilter) {
-        if (selectedFilter == "All") {
-            allOptions
-        } else {
-            allOptions.filter { it.resolutionBadge.equals(selectedFilter, ignoreCase = true) }
+        when {
+            selectedFilter == "All" -> allOptions
+            selectedFilter.endsWith("p", ignoreCase = true) && selectedFilter.dropLast(1).all { it.isDigit() } -> {
+                allOptions.filter { it.resolutionBadge.equals(selectedFilter, ignoreCase = true) }
+            }
+            else -> {
+                allOptions.filter { opt ->
+                    opt.allLanguages.any { it.contains(selectedFilter, ignoreCase = true) } ||
+                        opt.languageLabel.contains(selectedFilter, ignoreCase = true)
+                }
+            }
         }
     }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xF00D0D12),
+        containerColor = Color(0xF20D0D12),
         scrimColor = Color.Black.copy(alpha = 0.65f),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         dragHandle = {
@@ -222,7 +329,11 @@ fun PlaySourceBottomSheet(
                     )
                     if (subtitle.isNotBlank() || title.isNotBlank()) {
                         Text(
-                            text = subtitle.ifBlank { title },
+                            text = if (title.isNotBlank() && subtitle.isNotBlank() && !subtitle.equals(title, ignoreCase = true)) {
+                                "$title · $subtitle"
+                            } else {
+                                title.ifBlank { subtitle }
+                            },
                             color = Color.White.copy(alpha = 0.62f),
                             fontSize = 12.5.sp,
                             maxLines = 1,
@@ -241,14 +352,14 @@ fun PlaySourceBottomSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Quality filter chips: All, 1080p, 720p, 480p, 360p
+            // Quality + language filter chips: All, 1080p, 720p, 480p, 360p, Hindi, English, ...
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                QUALITY_FILTER_CHIPS.forEach { chip ->
+                filterChips.forEach { chip ->
                     val isSelected = selectedFilter == chip
                     Surface(
                         shape = RoundedCornerShape(50),
@@ -272,14 +383,35 @@ fun PlaySourceBottomSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            if (isLoading && allOptions.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = AnimeEmerald,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Checking more servers…",
+                        color = Color.White.copy(alpha = 0.62f),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             when {
                 isLoading && allOptions.isEmpty() -> {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(140.dp),
+                            .height(150.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(
@@ -302,21 +434,62 @@ fun PlaySourceBottomSheet(
                 }
 
                 filteredOptions.isEmpty() -> {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(120.dp),
-                        contentAlignment = Alignment.Center
+                            .height(148.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
                     ) {
                         Text(
                             text = if (selectedFilter == "All") {
-                                "No streams available right now."
+                                "No streams available right now"
                             } else {
-                                "No $selectedFilter sources found. Try All."
+                                "No $selectedFilter sources found"
                             },
-                            color = Color.White.copy(alpha = 0.62f),
-                            fontSize = 13.sp
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium
                         )
+                        if (selectedFilter != "All") {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color.White.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { selectedFilter = "All" }
+                            ) {
+                                Text(
+                                    text = "Show All",
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                                )
+                            }
+                        } else if (onRetry != null) {
+                            Button(
+                                onClick = onRetry,
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White,
+                                    contentColor = Color.Black
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Retry",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Retry",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -324,12 +497,18 @@ fun PlaySourceBottomSheet(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 360.dp),
+                            .heightIn(max = 380.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        itemsIndexed(filteredOptions) { _, opt ->
+                        itemsIndexed(filteredOptions) { idx, opt ->
+                            val isRecommended = !isDownloadMode &&
+                                bestOptionKey != null &&
+                                opt.effectiveUrl == bestOptionKey &&
+                                opt.effectiveUrl.isNotBlank()
                             CleanSourceRow(
                                 option = opt,
+                                serverNumber = idx + 1,
+                                isRecommended = isRecommended,
                                 isDownloadMode = isDownloadMode,
                                 onClick = { onSelectOption(opt) }
                             )
@@ -344,6 +523,8 @@ fun PlaySourceBottomSheet(
 @Composable
 private fun CleanSourceRow(
     option: CleanSourceOption,
+    serverNumber: Int,
+    isRecommended: Boolean,
     isDownloadMode: Boolean,
     onClick: () -> Unit
 ) {
@@ -353,8 +534,11 @@ private fun CleanSourceRow(
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = Color.White.copy(alpha = 0.06f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.11f)),
+        color = if (isRecommended) AnimeEmerald.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.06f),
+        border = BorderStroke(
+            1.dp,
+            if (isRecommended) AnimeEmerald.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.11f)
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
@@ -375,12 +559,15 @@ private fun CleanSourceRow(
                 // Resolution badge
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = AnimeEmerald.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, AnimeEmerald.copy(alpha = 0.42f))
+                    color = if (option.isDirectPlayable) AnimeEmerald.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.10f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (option.isDirectPlayable) AnimeEmerald.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.22f)
+                    )
                 ) {
                     Text(
                         text = option.resolutionBadge,
-                        color = AnimeEmerald,
+                        color = if (option.isDirectPlayable) AnimeEmerald else Color.White.copy(alpha = 0.85f),
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
@@ -393,12 +580,14 @@ private fun CleanSourceRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = sizeText.ifBlank { if (option.formatLabel == "HLS") "Adaptive Stream" else "Direct Stream" },
+                            text = sizeText.ifBlank { "Server $serverNumber" },
                             color = Color.White,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        // Format pill (MP4 / HLS / OFFLINE)
+                        // Format pill (MP4 / HLS / WEB / OFFLINE)
                         Surface(
                             shape = RoundedCornerShape(5.dp),
                             color = Color.White.copy(alpha = 0.10f)
@@ -426,17 +615,36 @@ private fun CleanSourceRow(
                                 )
                             }
                         }
+                        if (isRecommended) {
+                            Surface(
+                                shape = RoundedCornerShape(5.dp),
+                                color = Color(0xFF22C55E).copy(alpha = 0.22f),
+                                border = BorderStroke(0.5.dp, Color(0xFF22C55E).copy(alpha = 0.65f))
+                            ) {
+                                Text(
+                                    text = "BEST",
+                                    color = Color(0xFF22C55E),
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                )
+                            }
+                        }
                     }
 
-                    if (option.languageLabel.isNotBlank()) {
-                        Text(
-                            text = option.languageLabel,
-                            color = Color.White.copy(alpha = 0.56f),
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    val subLine = buildList {
+                        if (isRecommended) add("Recommended")
+                        if (option.languageLabel.isNotBlank()) add(option.languageLabel)
+                        else if (option.isDirectPlayable) add("Direct Stream")
+                        else add("Backup Player")
+                    }.joinToString(" · ")
+                    Text(
+                        text = subLine,
+                        color = if (isRecommended) Color(0xFF86EFAC) else Color.White.copy(alpha = 0.56f),
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -446,13 +654,13 @@ private fun CleanSourceRow(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.10f)),
+                    .background(if (isRecommended) Color(0xFF22C55E).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (isDownloadMode) Icons.Rounded.Download else Icons.Rounded.PlayArrow,
                     contentDescription = if (isDownloadMode) "Download" else "Play",
-                    tint = Color.White,
+                    tint = if (isRecommended) Color(0xFF22C55E) else Color.White,
                     modifier = Modifier.size(19.dp)
                 )
             }

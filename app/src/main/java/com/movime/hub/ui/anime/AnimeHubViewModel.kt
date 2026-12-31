@@ -1118,39 +1118,24 @@ class AnimeHubViewModel(
                         if (offlineRecord != null) add(buildOfflineAnimeStream(offlineRecord))
                         addAll(incomingJs)
                         resolution?.streams?.let { addAll(it) }
-                    }
-                    val merged = combinedRaw
-                        .distinctBy { it.url.trimEnd('/') }
-                        .sortedWith(
-                            compareByDescending<AnimeStream> { it.offlineDownloadId.isNotBlank() }
-                                .thenByDescending { it.kind != com.movime.hub.model.AnimeStreamKind.EMBED }
-                                .thenByDescending { st ->
-                                    val hasHindi = st.langs.any { it.contains("hindi", ignoreCase = true) } ||
-                                        st.label.contains("hindi", ignoreCase = true)
-                                    val isMulti = st.langs.size >= 2 || st.label.contains("multi", ignoreCase = true)
-                                    val isTamilOnly = st.langs.size == 1 && st.langs.first().equals("tamil", ignoreCase = true)
-                                    when {
-                                        hasHindi && isMulti -> 5
-                                        hasHindi -> 4
-                                        isMulti -> 3
-                                        isTamilOnly -> 0
-                                        else -> 2
-                                    }
-                                }
-                                .thenByDescending { it.sourceName.contains("moviebox", ignoreCase = true) }
-                                .thenByDescending { it.subtitles.size }
-                        )
+                    }.filter { it.url.isNotBlank() || it.offlineDownloadId.isNotBlank() }
+
+                    val merged = com.movime.hub.data.providers.JsStreamResolver.sortStreamsByBestPriority(
+                        combinedRaw.distinctBy { it.url.trimEnd('/') }
+                    )
 
                     if (merged.isEmpty() && !isFinal) return
-                    val currentlyPlayingUrl = _detailState.value.activeStream?.url.orEmpty()
-                    val alreadyPlayingDirect = hasStartedPlayback && currentlyPlayingUrl.isNotBlank()
+                    val curSnapshot = _detailState.value
+                    val isActivelyPlaying = curSnapshot.isPlayerExpanded || curSnapshot.isPipMinimized
+                    val currentlyPlayingUrl = curSnapshot.activeStream?.url.orEmpty()
+                    val lockActiveStream = isActivelyPlaying && hasStartedPlayback && currentlyPlayingUrl.isNotBlank()
 
-                    if (!isFinal && alreadyPlayingDirect) return
+                    if (!isFinal && lockActiveStream) return
                     if (merged.any { it.kind != com.movime.hub.model.AnimeStreamKind.EMBED || it.offlineDownloadId.isNotBlank() }) {
                         hasStartedPlayback = true
                     }
 
-                    val finalList = if (alreadyPlayingDirect) {
+                    val finalList = if (lockActiveStream) {
                         val existingIdx = merged.indexOfFirst { it.url.trimEnd('/') == currentlyPlayingUrl.trimEnd('/') }
                         if (existingIdx > 0) {
                             buildList {
@@ -1165,9 +1150,9 @@ class AnimeHubViewModel(
                     }
 
                     _detailState.update { st ->
-                        if (alreadyPlayingDirect && !isFinal) return@update st
+                        val activeNow = st.isPlayerExpanded || st.isPipMinimized
                         val stickyLang = st.userPreferredAudioLanguage.trim().ifBlank { "Hindi" }
-                        val preferredStreamIdx = if (alreadyPlayingDirect) {
+                        val preferredStreamIdx = if (activeNow && currentlyPlayingUrl.isNotBlank()) {
                             finalList.indexOfFirst {
                                 it.url.trimEnd('/') == currentlyPlayingUrl.trimEnd('/')
                             }.coerceAtLeast(0)
@@ -1225,19 +1210,19 @@ class AnimeHubViewModel(
                             playingSeasonNum = seasonNum,
                             playingEpIndex = epIndex,
                             nowPlayingLabel = epLabel,
-                            isResolvingStream = if (isFinal) false else finalList.isEmpty(),
+                            isResolvingStream = if (isFinal || activeNow) false else true,
                             isSwitchingEpisode = false,
                             switchingEpisodeLabel = "",
                             streams = finalList,
                             fallbackExternalLinks = resolution?.fallbackExternalLinks ?: st.fallbackExternalLinks,
-                            activeStreamIndex = if (offlineRecord != null && !alreadyPlayingDirect) 0 else preferredStreamIdx,
+                            activeStreamIndex = if (offlineRecord != null && !lockActiveStream) 0 else preferredStreamIdx,
                             audioTracks = verifiedTracks.ifEmpty { st.audioTracks },
                             selectedAudioTrack = preferredLang.ifBlank { st.selectedAudioTrack },
-                            currentPlaybackPositionMs = if (alreadyPlayingDirect) st.currentPlaybackPositionMs else initialResumeMs,
-                            savedPlaybackPositionMs = if (alreadyPlayingDirect) st.savedPlaybackPositionMs else initialResumeMs,
-                            resumePositionToken = if (!alreadyPlayingDirect && initialResumeMs > 0L) st.resumePositionToken + 1L else st.resumePositionToken,
+                            currentPlaybackPositionMs = if (lockActiveStream) st.currentPlaybackPositionMs else initialResumeMs,
+                            savedPlaybackPositionMs = if (lockActiveStream) st.savedPlaybackPositionMs else initialResumeMs,
+                            resumePositionToken = if (!lockActiveStream && initialResumeMs > 0L) st.resumePositionToken + 1L else st.resumePositionToken,
                             playerStatusMessage = if (finalList.isEmpty() && isFinal) {
-                                "No direct stream available for this episode."
+                                "No streams available right now"
                             } else {
                                 ""
                             }
@@ -1273,11 +1258,11 @@ class AnimeHubViewModel(
                             expectedRuntimeMin = expectedRuntimeVal,
                             imdbId = expectedImdbVal,
                             expectedIsAnimation = expectedIsAnimVal,
-                            onFirstStreamReady = { early ->
-                                jsCollectedRef.set(early)
+                            onPartialStreamsReady = { snapshot ->
+                                jsCollectedRef.set(snapshot)
                                 resolverScope.launch {
                                     publishStreams(
-                                        incomingJs = early,
+                                        incomingJs = snapshot,
                                         resolution = nativeResolutionRef.get(),
                                         isFinal = false
                                     )
@@ -1317,7 +1302,7 @@ class AnimeHubViewModel(
 
                 val resNative = nativeDeferred.await()
                 nativeResolutionRef.set(resNative)
-                if (resNative.streams.any { it.kind != com.movime.hub.model.AnimeStreamKind.EMBED }) {
+                if (resNative.streams.isNotEmpty()) {
                     publishStreams(
                         incomingJs = jsCollectedRef.get(),
                         resolution = resNative,
@@ -1640,7 +1625,7 @@ class AnimeHubViewModel(
 
     fun openPlaySourceSheet() {
         val st = _detailState.value
-        _detailState.update { it.copy(showPlaySourceSheet = true) }
+        _detailState.update { it.copy(showPlaySourceSheet = true, isPlayerExpanded = false) }
         if (st.streams.isEmpty() && !st.isResolvingStream && !st.isLoadingSeasons) {
             val targetSeason = st.playingSeasonNum.coerceAtLeast(1)
             val eps = st.seasonsMap[targetSeason]?.episodes.orEmpty()
@@ -1648,6 +1633,16 @@ class AnimeHubViewModel(
             if (eps.isNotEmpty()) {
                 selectEpisode(targetIdx)
             }
+        }
+    }
+
+    fun openPlaySourceSheetForEpisode(epIndex: Int) {
+        val st = _detailState.value
+        val browsingSeason = st.browsingSeasonNum.coerceAtLeast(1)
+        val sameEpisode = browsingSeason == st.playingSeasonNum && epIndex == st.playingEpIndex
+        _detailState.update { it.copy(showPlaySourceSheet = true, isPlayerExpanded = false) }
+        if (!sameEpisode || (st.streams.isEmpty() && !st.isResolvingStream)) {
+            selectEpisode(epIndex)
         }
     }
 
@@ -1742,21 +1737,40 @@ class AnimeHubViewModel(
         }
     }
 
-    fun playSelectedSource(streamIndex: Int, variantUrl: String? = null) {
+    fun playSelectedSource(
+        streamIndex: Int,
+        variantUrl: String? = null,
+        streamUrl: String? = null
+    ) {
         _detailState.update { st ->
-            val targetStream = st.streams.getOrNull(streamIndex) ?: st.streams.firstOrNull()
-                ?: return@update st.copy(showPlaySourceSheet = false)
+            if (st.streams.isEmpty()) return@update st.copy(showPlaySourceSheet = false)
+            val resolvedIndex = if (!streamUrl.isNullOrBlank()) {
+                st.streams.indexOfFirst { it.url.trimEnd('/') == streamUrl.trimEnd('/') }
+                    .takeIf { it >= 0 }
+                    ?: streamIndex.coerceIn(0, st.streams.lastIndex)
+            } else {
+                streamIndex.coerceIn(0, st.streams.lastIndex)
+            }
+            val targetStream = st.streams[resolvedIndex]
+            var nextLang = st.selectedAudioTrack
             val updatedStreams = if (!variantUrl.isNullOrBlank() && targetStream.url != variantUrl) {
                 val chosenVariant = targetStream.qualityVariants.firstOrNull { it.url == variantUrl }
                 if (chosenVariant != null) {
+                    val mergedHeaders = buildMap {
+                        putAll(targetStream.headers)
+                        putAll(chosenVariant.headers)
+                    }
+                    if (chosenVariant.language.isNotBlank() && !chosenVariant.language.equals("Original Audio", true)) {
+                        nextLang = chosenVariant.language
+                    }
                     val patched = targetStream.copy(
                         url = chosenVariant.url,
                         kind = if (chosenVariant.isHls) AnimeStreamKind.HLS else AnimeStreamKind.VIDEO,
-                        headers = chosenVariant.headers.ifEmpty { targetStream.headers },
+                        headers = mergedHeaders,
                         qualityLabel = chosenVariant.label,
                         sizeBytes = if (chosenVariant.sizeBytes > 0L) chosenVariant.sizeBytes else targetStream.sizeBytes
                     )
-                    st.streams.toMutableList().apply { set(streamIndex.coerceIn(0, lastIndex), patched) }
+                    st.streams.toMutableList().apply { set(resolvedIndex, patched) }
                 } else {
                     st.streams
                 }
@@ -1765,7 +1779,10 @@ class AnimeHubViewModel(
             }
             st.copy(
                 streams = updatedStreams,
-                activeStreamIndex = streamIndex.coerceIn(0, (updatedStreams.size - 1).coerceAtLeast(0)),
+                activeStreamIndex = resolvedIndex,
+                selectedAudioTrack = nextLang,
+                isResolvingStream = false,
+                playerStatusMessage = "",
                 showPlaySourceSheet = false,
                 isPlayerExpanded = true,
                 isPipMinimized = false

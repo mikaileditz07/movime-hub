@@ -235,8 +235,12 @@ private fun MovimeHubRoot(
                 },
                 onRescueWithHiAnime = { animeViewModel.rescueActiveEpisodeWithHiAnime() },
                 onOpenPlaySourceSheet = { animeViewModel.openPlaySourceSheet() },
+                onOpenPlaySourceSheetForEpisode = { epIdx -> animeViewModel.openPlaySourceSheetForEpisode(epIdx) },
+                onRetryStreams = { animeViewModel.retryActiveEpisode() },
                 onDismissPlaySourceSheet = { animeViewModel.dismissPlaySourceSheet() },
-                onPlaySelectedSource = { idx, variantUrl -> animeViewModel.playSelectedSource(idx, variantUrl) },
+                onPlaySelectedSource = { idx, variantUrl, streamUrl ->
+                    animeViewModel.playSelectedSource(idx, variantUrl, streamUrl)
+                },
                 onCollapsePlayer = { animeViewModel.collapsePlayer() },
                 onLaunchDirectPlayback = { epIdx -> animeViewModel.launchDirectPlayback(epIdx) }
             )

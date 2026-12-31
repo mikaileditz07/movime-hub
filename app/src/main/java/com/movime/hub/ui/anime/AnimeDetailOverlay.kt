@@ -112,8 +112,10 @@ fun AnimeDetailOverlay(
     onEmbeddedAudioTracksChanged: (List<String>, String) -> Unit = { _, _ -> },
     onRescueWithHiAnime: () -> Unit = {},
     onOpenPlaySourceSheet: () -> Unit = {},
+    onOpenPlaySourceSheetForEpisode: (Int) -> Unit = { idx -> onSelectEpisode(idx); onOpenPlaySourceSheet() },
+    onRetryStreams: () -> Unit = {},
     onDismissPlaySourceSheet: () -> Unit = {},
-    onPlaySelectedSource: (Int, String?) -> Unit = { idx, _ -> onSelectStream(idx) },
+    onPlaySelectedSource: (Int, String?, String?) -> Unit = { idx, _, _ -> onSelectStream(idx) },
     onCollapsePlayer: () -> Unit = onClose,
     onLaunchDirectPlayback: (Int?) -> Unit = { _ -> onOpenPlaySourceSheet() },
     modifier: Modifier = Modifier
@@ -174,24 +176,35 @@ fun AnimeDetailOverlay(
                     android.widget.Toast.LENGTH_SHORT
                 ).show()
             },
-            onPlayClick = { onLaunchDirectPlayback(null) },
+            onPlayClick = { onOpenPlaySourceSheet() },
             onDownloadClick = { showDownloadSheet = true },
             onSelectSeason = onSelectSeason,
-            onSelectEpisodeForPlay = { epIdx -> onLaunchDirectPlayback(epIdx) },
+            onSelectEpisodeForPlay = { epIdx -> onOpenPlaySourceSheetForEpisode(epIdx) },
             onEpisodeDownloadClick = { _ -> showDownloadSheet = true },
             onOpenRelated = onOpenRelated
         )
     }
 
     if (detailState.showPlaySourceSheet) {
+        val activeEpNum = detailState.playingEpisodes
+            .getOrNull(detailState.playingEpIndex)
+            ?.epNum
+            ?: (detailState.playingEpIndex + 1).coerceAtLeast(1)
+        val sheetSubtitle = if (detailState.isMovie) {
+            val yr = detailState.entry?.meta?.year.orEmpty().filter { it.isDigit() }.take(4)
+            if (yr.isNotBlank()) "Movie • $yr" else "Movie"
+        } else {
+            "S${detailState.playingSeasonNum.coerceAtLeast(1)}-E$activeEpNum"
+        }
         PlaySourceBottomSheet(
             title = detailState.cleanTitle,
-            subtitle = detailState.nowPlayingLabel,
+            subtitle = sheetSubtitle,
             streams = detailState.streams,
             isLoading = detailState.isResolvingStream || detailState.isLoadingSeasons,
             isDownloadMode = false,
+            onRetry = onRetryStreams,
             onSelectOption = { opt ->
-                onPlaySelectedSource(opt.streamIndex, opt.variant?.url)
+                onPlaySelectedSource(opt.streamIndex, opt.variant?.url, opt.stream.url)
             },
             onDismiss = onDismissPlaySourceSheet
         )
